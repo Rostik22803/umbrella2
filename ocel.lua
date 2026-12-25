@@ -1,6 +1,8 @@
 -- language: Lua (Luau), file: UmbrellaMM2.lua, target: Roblox MM2, mobile + PC executors
 -- UMBRELLA CORPORATION // Murder Mystery 2 // mobile suite
--- ESP / chams / aimbot / silent aim / visuals / skin changer
+-- ESP + head circle / chams + self chams / aimbot / silent aim / triggerbot
+-- visuals + colliders + crosshair + HUD / skin changer (1024 items)
+-- spinner + knife orbit / fling + anti-fling
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -114,6 +116,7 @@ local cfg = {
 		fill = false,
 		team_check = false,
 		max_dist = 700,
+		head_circle = true,
 	},
 	chams = {
 		enemies = false,
@@ -122,6 +125,9 @@ local cfg = {
 		fill_trans = 0.45,
 		outline_trans = 0.0,
 		through_walls = true,
+		self_chams = false,
+		self_fill = C(250, 200, 40),
+		self_outline = C(255, 255, 255),
 		hands = false,
 		hands_color = C(214, 23, 38),
 		weapon = false,
@@ -160,6 +166,42 @@ local cfg = {
 		collider_max = 160,
 		tracers = true,
 		tracer_color = C(214, 23, 38),
+		crosshair = false,
+		crosshair_color = C(255, 255, 255),
+	},
+	trigger = {
+		enabled = false,
+		mode = "Always",
+		fov = 60,
+		part = "Head",
+		wall_check = false,
+		team_check = true,
+		delay = 0.10,
+		auto_equip = true,
+	},
+	fling = {
+		enabled = false,
+		mode = "Button",
+		power = 40000,
+		radius = 18,
+		team_check = true,
+	},
+	antifling = {
+		enabled = false,
+		threshold = 450,
+		anchor = true,
+	},
+	spin = {
+		enabled = false,
+		speed = 540,
+		orbit = false,
+		orbit_count = 4,
+		orbit_radius = 4.5,
+		orbit_height = 1.5,
+		orbit_speed = 180,
+	},
+	hud = {
+		enabled = true,
 	},
 	skin = {
 		enabled = false,
@@ -189,12 +231,33 @@ local State = {
 	aim_pos = nil,
 	last_silent = nil,
 	ui = {},
-	timers = { chams = 0, skins = 0, colliders = 0 },
+	timers = { chams = 0, skins = 0, colliders = 0, hud = 0 },
 	skin_db = nil,
 	data_ok = false,
+	-- gameplay modules
+	clock = 0,
+	fps = 60,
+	fps_frames = 0,
+	fps_time = 0,
+	trigger_pos = nil,
+	trigger_until = 0,
+	trigger_cd = 0,
+	triggers = 0,
+	fling_cd = 0,
+	flings = 0,
+	touch_bound = setmetatable({}, { __mode = "k" }),
+	af_until = 0,
+	af_anchored = nil,
+	af_last_pos = nil,
+	af_count = 0,
+	orbit_parts = {},
+	orbit_angle = 0,
+	orbit_folder = nil,
+	skins_patched = 0,
 }
 
 local function bind(sig, fn)
+	if not sig then return nil end
 	local ok, c = pcall(function()
 		return sig:Connect(fn)
 	end)
@@ -335,30 +398,36 @@ State.tracer_layer = tracer_layer
 State.fov_aim = { frame = fov_aim, stroke = fov_aim_stroke }
 State.fov_silent = { frame = fov_silent, stroke = fov_silent_stroke }
 
---============================================================ panel shell
+--============================================================ panel shell (horizontal)
+local HEADER_H = 50
+local TABS_Y = 54
+local TABS_H = 28
+local CONTENT_Y = TABS_Y + TABS_H + 6
+local PANEL_VER = "v2.0"
+
 local panel = mk("Frame", {
 	Name = "Panel", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(340, 660), BackgroundColor3 = Theme.panel, BorderSizePixel = 0,
+	Size = UDim2.fromOffset(720, 420), BackgroundColor3 = Theme.panel, BorderSizePixel = 0,
 	ClipsDescendants = true, Visible = false, ZIndex = 10, Active = true,
 }, gui)
 corner(panel, 10)
 stroke(panel, Theme.border, 1, 0.15)
 
 local header = mk("Frame", {
-	Name = "Header", Size = UDim2.new(1, 0, 0, 54), BackgroundTransparency = 1,
+	Name = "Header", Size = UDim2.new(1, 0, 0, HEADER_H), BackgroundTransparency = 1,
 	Active = true, ZIndex = 11,
 }, panel)
 
 local emblem = mk("Frame", {
-	Size = UDim2.fromOffset(34, 34), Position = UDim2.fromOffset(10, 10),
+	Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(10, 9),
 	BackgroundColor3 = Theme.accent, BorderSizePixel = 0, ZIndex = 12,
 }, header)
-corner(emblem, 17)
+corner(emblem, 16)
 stroke(emblem, C(255, 255, 255), 1, 0.55)
-local emblem_glyph = umbrella_icon(emblem, 28, 13)
+local emblem_glyph = umbrella_icon(emblem, 26, 13)
 
 local title = mk("TextLabel", {
-	Position = UDim2.fromOffset(52, 8), Size = UDim2.new(1, -96, 0, 19), BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(50, 6), Size = UDim2.new(1, -200, 0, 19), BackgroundTransparency = 1,
 	Text = "UMBRELLA CORPORATION", Font = F_BLACK, TextSize = 13, TextColor3 = Theme.text,
 	TextXAlignment = Enum.TextXAlignment.Left, TextScaled = true, ZIndex = 12,
 }, header)
@@ -368,23 +437,29 @@ do
 	c.Parent = title
 end
 mk("TextLabel", {
-	Position = UDim2.fromOffset(52, 28), Size = UDim2.new(1, -96, 0, 14), BackgroundTransparency = 1,
-	Text = "MM2 // MOBILE DIVISION", Font = F_MONO, TextSize = 10, TextColor3 = Theme.dim,
+	Position = UDim2.fromOffset(50, 25), Size = UDim2.new(1, -200, 0, 14), BackgroundTransparency = 1,
+	Text = "MM2 // MOBILE DIVISION // " .. PANEL_VER, Font = F_MONO, TextSize = 10, TextColor3 = Theme.dim,
 	TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 12,
 }, header)
 
+local header_stats = mk("TextLabel", {
+	AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -44, 0.5, 0), Size = UDim2.fromOffset(150, 20),
+	BackgroundTransparency = 1, Text = "FPS --", Font = F_MONO, TextSize = 10, TextColor3 = Theme.dim,
+	TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 12,
+}, header)
+
 local close_btn = mk("TextButton", {
-	Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -42, 0, 10), BackgroundTransparency = 1,
+	Size = UDim2.fromOffset(30, 30), Position = UDim2.new(1, -38, 0, 10), BackgroundTransparency = 1,
 	Text = "X", Font = F_BLACK, TextSize = 13, TextColor3 = Theme.dim, ZIndex = 13, AutoButtonColor = false,
 }, header)
 
 mk("Frame", {
-	Position = UDim2.new(0, 0, 0, 53), Size = UDim2.new(1, 0, 0, 1),
+	Position = UDim2.new(0, 0, 0, HEADER_H - 1), Size = UDim2.new(1, 0, 0, 1),
 	BackgroundColor3 = Theme.accent, BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 12,
 }, panel)
 
 local content = mk("Frame", {
-	Name = "Content", Position = UDim2.new(0, 0, 0, 134), Size = UDim2.new(1, 0, 1, -134),
+	Name = "Content", Position = UDim2.new(0, 0, 0, CONTENT_Y), Size = UDim2.new(1, 0, 1, -CONTENT_Y),
 	BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 11,
 }, panel)
 
@@ -393,6 +468,7 @@ local TABS = {
 	{ id = "chams", label = "CHAMS" },
 	{ id = "aim", label = "AIM" },
 	{ id = "visuals", label = "VISUALS" },
+	{ id = "motion", label = "MOTION" },
 	{ id = "skins", label = "SKINS" },
 	{ id = "misc", label = "MISC" },
 }
@@ -401,26 +477,38 @@ local Pages = {}
 
 local function layout_panel()
 	local vp = Camera.ViewportSize
-	local w = math.floor(math.min(clamp(vp.X * 0.95, 300, 460), math.max(180, vp.X - 16)))
-	local h = math.floor(math.min(clamp(vp.Y * 0.90, 280, 780), math.max(180, vp.Y - 16)))
+	local max_w = math.max(180, vp.X - 12)
+	local max_h = math.max(140, vp.Y - 12)
+	-- Wide by default; height follows the viewport so the panel stays horizontal.
+	local w = math.floor(clamp(vp.X * 0.90, 300, 880))
+	if w > max_w then w = max_w end
+	local h = math.floor(math.min(vp.Y * 0.84, w * 0.66))
+	if h < 240 then h = 240 end
+	if h > 600 then h = 600 end
+	if h > max_h then h = max_h end
 	panel.Size = UDim2.fromOffset(w, h)
-	local pad_x, gap, bh = 10, 6, 32
-	local bw = (w - pad_x * 2 - gap * 2) / 3
+	local pad_x, gap = 8, 4
+	local bw = (w - pad_x * 2 - gap * (#TABS - 1)) / #TABS
 	for i, btn in ipairs(tab_buttons) do
-		local col = (i - 1) % 3
-		local row = math.floor((i - 1) / 3)
-		btn.Size = UDim2.fromOffset(math.floor(bw), bh)
-		btn.Position = UDim2.fromOffset(math.floor(pad_x + col * (bw + gap)), 58 + row * (bh + 6))
+		btn.Size = UDim2.fromOffset(math.floor(bw), TABS_H)
+		btn.Position = UDim2.fromOffset(math.floor(pad_x + (i - 1) * (bw + gap)), TABS_Y)
 	end
 end
 
 for i, t in ipairs(TABS) do
 	local b = mk("TextButton", {
-		Size = UDim2.fromOffset(100, 32), Position = UDim2.fromOffset(10, 58),
+		Size = UDim2.fromOffset(88, TABS_H), Position = UDim2.fromOffset(8, TABS_Y),
 		BackgroundColor3 = Theme.card, BorderSizePixel = 0, Text = t.label,
 		Font = F_BLACK, TextSize = 10, TextColor3 = Theme.dim, AutoButtonColor = false, ZIndex = 12,
+		TextScaled = true,
 	}, panel)
-	corner(b, 6)
+	corner(b, 5)
+	do
+		local c = Instance.new("UITextSizeConstraint")
+		c.MaxTextSize = 11
+		c.MinTextSize = 7
+		c.Parent = b
+	end
 	tab_buttons[i] = b
 end
 
@@ -668,10 +756,12 @@ local function button_row(parent, heading, primary, onClick)
 end
 
 --============================================================ color picker
-local picker = mk("Frame", {
+local picker = mk("ScrollingFrame", {
 	Name = "Picker", Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 0),
 	BackgroundColor3 = Theme.panel, BorderSizePixel = 0, ZIndex = 40, Visible = false,
-	Active = true, Interactable = true,
+	Active = true, Interactable = true, CanvasSize = UDim2.new(0, 0, 0, 368),
+	ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 2,
+	ScrollBarImageColor3 = Theme.accent, ScrollBarImageTransparency = 0.3,
 }, content)
 local picker_state = { color = C(255, 255, 255), get = nil, set = nil }
 
@@ -682,14 +772,14 @@ local picker_title = mk("TextLabel", {
 }, picker)
 
 local picker_swatch = mk("Frame", {
-	Position = UDim2.fromOffset(12, 32), Size = UDim2.new(1, -24, 0, 38),
+	Position = UDim2.fromOffset(12, 28), Size = UDim2.new(1, -24, 0, 32),
 	BackgroundColor3 = C(255, 255, 255), BorderSizePixel = 0, ZIndex = 41,
 }, picker)
 corner(picker_swatch, 6)
 stroke(picker_swatch, Theme.border, 1, 0.1)
 
 local picker_list = mk("Frame", {
-	Position = UDim2.fromOffset(4, 78), Size = UDim2.new(1, -8, 0, 178),
+	Position = UDim2.fromOffset(4, 66), Size = UDim2.new(1, -8, 0, 176),
 	BackgroundTransparency = 1, ZIndex = 41,
 }, picker)
 vlist(picker_list, 4)
@@ -720,7 +810,6 @@ local channels = {
 for i, ch in ipairs(channels) do
 	local g, s = picker_channel(ch[2], ch[3])
 	local sl = slider_row(picker_list, ch[1], 0, 255, 1, g, s, function(v) return tostring(math.floor(v)) end)
-	sl.row.Size = UDim2.new(1, 0, 0, 54)
 	picker_sliders[i] = sl
 end
 
@@ -730,7 +819,7 @@ local PRESETS = {
 	C(236, 72, 153), C(255, 140, 0), C(250, 220, 40), C(0, 0, 0),
 }
 local presets_frame = mk("Frame", {
-	Position = UDim2.fromOffset(12, 264), Size = UDim2.new(1, -24, 0, 70),
+	Position = UDim2.fromOffset(12, 248), Size = UDim2.new(1, -24, 0, 66),
 	BackgroundTransparency = 1, ZIndex = 41,
 }, picker)
 local preset_grid = Instance.new("UIGridLayout")
@@ -755,8 +844,8 @@ for i, col in ipairs(PRESETS) do
 end
 
 local picker_done = mk("TextButton", {
-	AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -12),
-	Size = UDim2.fromOffset(170, 38), BackgroundColor3 = Theme.accent, BorderSizePixel = 0,
+	AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 322),
+	Size = UDim2.fromOffset(170, 36), BackgroundColor3 = Theme.accent, BorderSizePixel = 0,
 	Text = "DONE", Font = F_BLACK, TextSize = 11, TextColor3 = C(255, 255, 255),
 	AutoButtonColor = false, ZIndex = 42,
 }, picker)
@@ -953,12 +1042,37 @@ bind(UserInputService.WindowFocusReleased, function()
 	State.aim_touch = false
 	State.ui.drag = nil
 end)
+
+-- Floating FLING button: the mobile-friendly way to trigger a fling without
+-- touching an enemy (works together with the tapped/key modes of cfg.fling).
+local fling_button = mk("TextButton", {
+	Name = "FlingTouch", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(66, 66),
+	Position = UDim2.new(0, 84, 1, -112), BackgroundColor3 = Theme.panel, BackgroundTransparency = 0.12,
+	BorderSizePixel = 0, Text = "FLING", Font = F_BLACK, TextSize = 12, TextColor3 = Theme.text,
+	AutoButtonColor = false, Visible = false, ZIndex = 22,
+}, gui)
+corner(fling_button, 33)
+stroke(fling_button, Theme.accent, 2, 0.1)
+bind(fling_button.Activated, function()
+	local ok, res = pcall(function()
+		if State.game and State.game.fling_nearest then
+			return State.game.fling_nearest()
+		end
+		return false
+	end)
+	if State.toast then
+		State.toast((ok and res) and "fling!" or "fling: no target in radius")
+	end
+end)
+State.ui.fling_button = fling_button
+
 function State.animate_brand(dt)
 	fab_icon.Rotation = (fab_icon.Rotation + dt * 35) % 360
 	local show = cfg.aim.enabled and cfg.aim.mode == "Touch Hold"
 	aim_touch_button.Visible = show
 	if not show then held_aim_input = nil; State.aim_touch = false end
 	aim_touch_stroke.Color = State.aim_touch and Theme.good or Theme.accent
+	fling_button.Visible = cfg.fling.enabled and (cfg.fling.mode == "Button" or cfg.fling.mode == "Both")
 end
 
 bind(fab.InputBegan, function(input)
@@ -973,6 +1087,73 @@ bind(fab.InputBegan, function(input)
 		}
 	end
 end)
+
+--============================================================ crosshair + watermark
+local crosshair = mk("Frame", {
+	Name = "Crosshair", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
+	Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, BorderSizePixel = 0,
+	Visible = false, Active = false, Interactable = false, ZIndex = 4,
+}, gui)
+local cross_parts = {
+	mk("Frame", { Position = UDim2.fromOffset(11, 0), Size = UDim2.fromOffset(2, 7), BorderSizePixel = 0, ZIndex = 4 }, crosshair),
+	mk("Frame", { Position = UDim2.fromOffset(11, 17), Size = UDim2.fromOffset(2, 7), BorderSizePixel = 0, ZIndex = 4 }, crosshair),
+	mk("Frame", { Position = UDim2.fromOffset(0, 11), Size = UDim2.fromOffset(7, 2), BorderSizePixel = 0, ZIndex = 4 }, crosshair),
+	mk("Frame", { Position = UDim2.fromOffset(17, 11), Size = UDim2.fromOffset(7, 2), BorderSizePixel = 0, ZIndex = 4 }, crosshair),
+}
+local cross_dot = mk("Frame", { Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(4, 4), BorderSizePixel = 0, ZIndex = 5 }, crosshair)
+corner(cross_dot, 2)
+State.ui.crosshair = crosshair
+
+function State.update_crosshair()
+	local on = cfg.visuals.crosshair and true or false
+	crosshair.Visible = on
+	if on then
+		for i = 1, #cross_parts do
+			cross_parts[i].BackgroundColor3 = cfg.visuals.crosshair_color
+		end
+		cross_dot.BackgroundColor3 = cfg.visuals.crosshair_color
+	end
+end
+
+local watermark = mk("Frame", {
+	Name = "Watermark", Position = UDim2.fromOffset(12, 10), Size = UDim2.fromOffset(360, 24),
+	BackgroundColor3 = Theme.panel, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+	Visible = false, Active = false, ZIndex = 30,
+}, gui)
+corner(watermark, 5)
+stroke(watermark, Theme.accent, 1, 0.3)
+mk("Frame", { Position = UDim2.fromOffset(6, 5), Size = UDim2.fromOffset(3, 14), BackgroundColor3 = Theme.accent, BorderSizePixel = 0, ZIndex = 31 }, watermark)
+local wm_label = mk("TextLabel", {
+	Position = UDim2.fromOffset(15, 0), Size = UDim2.new(1, -20, 1, 0), BackgroundTransparency = 1,
+	Text = "", Font = F_MONO, TextSize = 11, TextColor3 = Theme.text,
+	TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 31,
+}, watermark)
+State.ui.watermark = watermark
+State.ui.watermark_label = wm_label
+
+function State.update_hud()
+	local on = {}
+	if cfg.esp.enabled then on[#on + 1] = "ESP" end
+	if cfg.chams.enemies then on[#on + 1] = "CHAMS" end
+	if cfg.chams.self_chams then on[#on + 1] = "SELF" end
+	if cfg.aim.enabled then on[#on + 1] = "AIM" end
+	if cfg.silent.enabled then on[#on + 1] = "SILENT" end
+	if cfg.trigger.enabled then on[#on + 1] = "TRIG" end
+	if cfg.visuals.colliders then on[#on + 1] = "COLLIDERS" end
+	if cfg.fling.enabled then on[#on + 1] = "FLING" end
+	if cfg.antifling.enabled then on[#on + 1] = "ANTI-FLING" end
+	if cfg.spin.enabled then on[#on + 1] = "SPIN" end
+	if cfg.spin.orbit then on[#on + 1] = "ORBIT" end
+	if cfg.skin.enabled then on[#on + 1] = "SKINS" end
+	local mods = #on > 0 and table.concat(on, " · ") or "IDLE"
+	local fps = math.floor((State.fps or 60) + 0.5)
+	local vp = Camera.ViewportSize
+	local w = math.min(math.max(200, vp.X - 24), 520)
+	watermark.Size = UDim2.fromOffset(w, 24)
+	wm_label.Text = string.format("UMBRELLA %s // %d FPS // %s", PANEL_VER, fps, mods)
+	watermark.Visible = cfg.hud.enabled and true or false
+	header_stats.Text = string.format("%d FPS // %s", fps, State.hook_ok and "HOOK OK" or "HOOK --")
+end
 
 --============================================================ splash
 local function show_splash()
@@ -1006,7 +1187,7 @@ local function show_splash()
 	}, holder)
 	mk("TextLabel", {
 		Position = UDim2.fromOffset(0, 140), Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
-		Text = "MM2 // MOBILE DIVISION // v1.0", Font = F_MONO, TextSize = 10, TextColor3 = Theme.dim, ZIndex = 102,
+		Text = "MM2 // MOBILE DIVISION // " .. PANEL_VER, Font = F_MONO, TextSize = 10, TextColor3 = Theme.dim, ZIndex = 102,
 	}, holder)
 	local bar_bg = mk("Frame", {
 		Position = UDim2.fromOffset(30, 172), Size = UDim2.fromOffset(180, 4),
@@ -1267,6 +1448,9 @@ local function setup_hooks()
 		local args = { ... }
 		local nargs = select("#", ...)
 		local ok2, res = pcall(function()
+			if State.trigger_pos and State.clock <= State.trigger_until then
+				return CFrame.new(State.trigger_pos)
+			end
 			if cfg.silent.enabled then
 				local _, pos = Game.pick_target(cfg.silent)
 				if pos then
@@ -1293,6 +1477,9 @@ local function setup_hooks()
 		local args = { ... }
 		local nargs = select("#", ...)
 		local ok2, res = pcall(function()
+			if State.trigger_pos and State.clock <= State.trigger_until then
+				return CFrame.new(State.trigger_pos)
+			end
 			if cfg.silent.enabled and cfg.silent.knife then
 				local _, pos = Game.pick_target(cfg.silent)
 				if pos then
@@ -1488,6 +1675,15 @@ local function refresh_highlights()
 		end
 	end
 	local lpchar = LocalPlayer.Character
+	if cfg.chams.self_chams and lpchar and lpchar:IsA("Model") then
+		wanted[lpchar] = {
+			fill = cfg.chams.self_fill,
+			outline = cfg.chams.self_outline,
+			fill_trans = cfg.chams.fill_trans,
+			outline_trans = cfg.chams.outline_trans,
+			through = cfg.chams.through_walls,
+		}
+	end
 	if cfg.chams.hands and lpchar then
 		for i = 1, #HAND_PARTS do
 			local p = lpchar:FindFirstChild(HAND_PARTS[i])
@@ -1647,7 +1843,15 @@ local function update_colliders()
 		end
 		return
 	end
-	local cam_pos = Camera.CFrame.Position
+	-- Anchor the scan on the local character, not the camera: on mobile the
+	-- third-person camera can sit far behind the player and would otherwise
+	-- fill the pool with geometry that is nowhere near the body.
+	local origin = Camera.CFrame.Position
+	local lpchar = LocalPlayer.Character
+	local root = lpchar and (lpchar:FindFirstChild("HumanoidRootPart") or lpchar:FindFirstChild("Head"))
+	if root and root:IsA("BasePart") then
+		origin = root.Position
+	end
 	local range = cfg.visuals.collider_range
 	local op = OverlapParams.new()
 	op.FilterType = Enum.RaycastFilterType.Exclude
@@ -1660,7 +1864,7 @@ local function update_colliders()
 	op.FilterDescendantsInstances = filter
 	op.MaxParts = 500
 	local ok, parts = pcall(function()
-		return Workspace:GetPartBoundsInRadius(cam_pos, range, op)
+		return Workspace:GetPartBoundsInRadius(origin, range, op)
 	end)
 	if not ok or not parts then return end
 	local list = {}
@@ -1668,7 +1872,7 @@ local function update_colliders()
 		local part = parts[i]
 		-- no transparency filter: invisible walls are exactly what we want to see
 		if part:IsA("BasePart") and part.CanCollide and part.Size.Magnitude > 0.2 then
-			local d = (part.Position - cam_pos).Magnitude
+			local d = (part.Position - origin).Magnitude
 			if d <= range then
 				list[#list + 1] = { part = part, d = d }
 			end
@@ -1742,6 +1946,17 @@ local function ensure_esp_obj(plr)
 	o.info = new_esp_label()
 	o.info.Font = F_MONO
 	o.info.TextSize = 10
+	o.head_circle = new_esp_frame()
+	o.head_circle.Name = "HeadCircle"
+	o.head_circle.AnchorPoint = Vector2.new(0.5, 0.5)
+	o.head_circle.ZIndex = 2
+	local hc = Instance.new("UICorner")
+	hc.CornerRadius = UDim.new(1, 0)
+	hc.Parent = o.head_circle
+	o.head_stroke = Instance.new("UIStroke")
+	o.head_stroke.Thickness = 1.75
+	o.head_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	o.head_stroke.Parent = o.head_circle
 	o.tracer = new_esp_frame()
 	o.tracer.AnchorPoint = Vector2.new(0.5, 0.5)
 	for i = 1, ESP_BONES do
@@ -1754,7 +1969,7 @@ local function ensure_esp_obj(plr)
 end
 
 local function destroy_esp_obj(o)
-	local list = { o.box, o.hp_bg, o.hp_fill, o.name, o.info, o.tracer }
+	local list = { o.box, o.hp_bg, o.hp_fill, o.name, o.info, o.tracer, o.head_circle }
 	for i = 1, #list do
 		list[i]:Destroy()
 	end
@@ -1770,6 +1985,7 @@ local function hide_esp_obj(o)
 	o.name.Visible = false
 	o.info.Visible = false
 	o.tracer.Visible = false
+	o.head_circle.Visible = false
 	for i = 1, ESP_BONES do
 		o.bones[i].Visible = false
 	end
@@ -1956,6 +2172,26 @@ local function update_esp_for(plr, o)
 	else
 		o.box.Visible = false
 	end
+	-- Head circle: a ring sized from the projected head height, so it tracks
+	-- the head both at range and up close.
+	if cfg.esp.head_circle then
+		local sh, _ = cam:WorldToViewportPoint(head.Position)
+		local up = Vector3.new(0, head.Size.Y * 0.5, 0)
+		local st, _ = cam:WorldToViewportPoint(head.Position + up)
+		local sb, _ = cam:WorldToViewportPoint(head.Position - up)
+		local rad = math.abs(st.Y - sb.Y) * 0.5
+		if sh.Z > 0 and rad >= 1 then
+			local d = math.max(rad * 2 * 1.12, 12)
+			o.head_circle.Visible = true
+			o.head_stroke.Color = col
+			o.head_circle.Size = UDim2.fromOffset(d, d)
+			o.head_circle.Position = UDim2.fromOffset(sh.X, sh.Y)
+		else
+			o.head_circle.Visible = false
+		end
+	else
+		o.head_circle.Visible = false
+	end
 	local frac = clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
 	if cfg.esp.health then
 		local hx = math.floor(minX - 7)
@@ -2096,842 +2332,873 @@ bind(Workspace:GetPropertyChangedSignal("CurrentCamera"), function()
 	end
 end)
 
+--============================================================ gameplay modules
+-- Triggerbot, fling / anti-fling, spinbot and the knife orbit all run from
+-- on_render_esp. They only touch client-side state: tool activation, part
+-- velocities and render CFrames.
+local function has_tag(inst, tag)
+	local ok, res = pcall(function()
+		return CollectionService:HasTag(inst, tag)
+	end)
+	return ok and res == true
+end
+
+function Game.equipped_weapon()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	for _, c in ipairs(char:GetChildren()) do
+		if c:IsA("Tool") and State.tool_kind and State.tool_kind(c) then
+			return c
+		end
+	end
+	return nil
+end
+
+local function player_from_hit(hit)
+	local node = hit
+	for _ = 1, 3 do
+		if node == nil then break end
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr.Character == node then return plr end
+		end
+		node = node.Parent
+	end
+	return nil
+end
+
+function Game.alive_target(plr, team_check)
+	if not plr or plr == LocalPlayer then return nil, nil end
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum and hum.Health > 0) then return nil, nil end
+	local role, dead = role_of(plr)
+	if dead then return nil, nil end
+	if team_check and is_teammate(plr, role) then return nil, nil end
+	return char, hum
+end
+
+--============================================================ triggerbot
+function Game.trigger_step(dt)
+	if State.trigger_cd > 0 then
+		State.trigger_cd = math.max(0, State.trigger_cd - dt)
+	end
+	if not cfg.trigger.enabled then return end
+	if State.trigger_cd > 0 then return end
+	local mode = cfg.trigger.mode
+	if mode == "Hold RMB" then
+		if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+	elseif mode == "Hold E" then
+		if not UserInputService:IsKeyDown(Enum.KeyCode.E) then return end
+	end
+	local _, pos = Game.pick_target(cfg.trigger)
+	if not pos then return end
+	local tool = Game.equipped_weapon()
+	if not tool and cfg.trigger.auto_equip then
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+		if hum and bp then
+			for _, c in ipairs(bp:GetChildren()) do
+				if c:IsA("Tool") and State.tool_kind and State.tool_kind(c) then
+					pcall(function() hum:EquipTool(c) end)
+					tool = c
+					break
+				end
+			end
+		end
+	end
+	if not tool then return end
+	-- The shot window lets the WeaponService hooks resolve the trigger target
+	-- even when the camera is not looking straight at it.
+	State.trigger_pos = pos
+	State.trigger_until = State.clock + 0.15
+	State.trigger_cd = math.max(0.02, cfg.trigger.delay)
+	State.triggers = State.triggers + 1
+	local ok = pcall(function() tool:Activate() end)
+	if not ok then
+		pcall(function()
+			if mouse1click then mouse1click() end
+		end)
+	end
+end
+
+--============================================================ anti-fling
+function Game.anti_fling_step(dt)
+	if not cfg.antifling.enabled then
+		State.af_last_pos = nil
+		if State.af_anchored then
+			local part = State.af_anchored
+			State.af_anchored = nil
+			pcall(function() part.Anchored = false end)
+		end
+		return
+	end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not (hum and hrp and hum.Health > 0) then return end
+	local limit = cfg.antifling.threshold
+	local hit = false
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then
+			local speed, spin = 0, 0
+			pcall(function()
+				local v = p.AssemblyLinearVelocity
+				if typeof(v) == "Vector3" then speed = v.Magnitude end
+				local w = p.AssemblyAngularVelocity
+				if typeof(w) == "Vector3" then spin = w.Magnitude end
+			end)
+			if speed > limit or spin > limit * 0.25 then
+				hit = true
+				pcall(function()
+					p.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+					p.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+					p.Velocity = Vector3.new(0, 0, 0)
+					p.RotVelocity = Vector3.new(0, 0, 0)
+				end)
+			end
+		end
+	end
+	-- A teleport-style launch is caught from the per-frame position delta too.
+	local pos = hrp.Position
+	local last = State.af_last_pos
+	if last then
+		local jump = (pos - last).Magnitude
+		if jump > limit * math.max(dt, 0.001) * 2.5 then
+			hit = true
+		end
+	end
+	State.af_last_pos = pos
+	if hit then
+		State.af_count = State.af_count + 1
+		State.af_until = State.clock + 0.2
+		pcall(function()
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+			hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		end)
+		if cfg.antifling.anchor and not State.af_anchored then
+			local ok = pcall(function()
+				hrp.Anchored = true
+			end)
+			if ok then State.af_anchored = hrp end
+		end
+	end
+	if State.af_anchored and State.clock >= State.af_until then
+		local part = State.af_anchored
+		State.af_anchored = nil
+		pcall(function() part.Anchored = false end)
+	end
+end
+
+--============================================================ fling
+function Game.fling_player(plr)
+	if not plr or plr == LocalPlayer then return false end
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum and hum.Health > 0) then return false end
+	local power = cfg.fling.power
+	local ax, az = math.random() * 2 - 1, math.random() * 2 - 1
+	local lin = Vector3.new(ax * power * 0.35, power, az * power * 0.35)
+	local ang = Vector3.new(power * 0.5, power * 0.3, power * 0.4)
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then
+			pcall(function()
+				p.AssemblyLinearVelocity = lin
+				p.AssemblyAngularVelocity = ang
+				p.Velocity = lin
+				p.RotVelocity = ang
+			end)
+		end
+	end
+	State.flings = State.flings + 1
+	return true
+end
+
+function Game.nearest_fling_target()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+	local best, best_d = nil, cfg.fling.radius
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local tchar = Game.alive_target(plr, cfg.fling.team_check)
+		local root = tchar and tchar:FindFirstChild("HumanoidRootPart")
+		if root then
+			local d = (root.Position - hrp.Position).Magnitude
+			if d <= best_d then
+				best, best_d = plr, d
+			end
+		end
+	end
+	return best
+end
+
+function Game.fling_nearest()
+	if State.fling_cd > State.clock then return false end
+	local target = Game.nearest_fling_target()
+	if target and Game.fling_player(target) then
+		State.fling_cd = State.clock + 0.5
+		return true
+	end
+	return false
+end
+
+local function bind_touch_fling(char)
+	if not char or State.touch_bound[char] then return end
+	State.touch_bound[char] = true
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then
+			bind(p.Touched, function(hit)
+				if not cfg.fling.enabled then return end
+				if cfg.fling.mode ~= "Touch" and cfg.fling.mode ~= "Both" then return end
+				if State.fling_cd > State.clock then return end
+				local plr = player_from_hit(hit)
+				if not plr or plr == LocalPlayer then return end
+				local _, hum = Game.alive_target(plr, cfg.fling.team_check)
+				if not hum then return end
+				if Game.fling_player(plr) then
+					State.fling_cd = State.clock + 0.4
+				end
+			end)
+		end
+	end
+end
+bind(LocalPlayer.CharacterAdded, function(ch)
+	bind_touch_fling(ch)
+end)
+if LocalPlayer.Character then
+	bind_touch_fling(LocalPlayer.Character)
+end
+
+--============================================================ spinner (spinbot + knife orbit)
+function Game.spin_step(dt)
+	if not cfg.spin.enabled or dt <= 0 then return end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not (hum and hrp and hum.Health > 0) then return end
+	pcall(function()
+		hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(cfg.spin.speed * dt), 0)
+	end)
+end
+
+local function orbit_asset_id()
+	local id = "196750384"
+	local skins = State.skins
+	if skins and skins.find then
+		local item = nil
+		if cfg.skin.type == "Knife" then
+			item = skins.find("Knife", cfg.skin.key)
+		end
+		if not item then item = skins.find("Knife", "DefaultKnife") end
+		if item and item.id then id = item.id end
+	end
+	return id
+end
+
+local function destroy_orbit()
+	for i = #State.orbit_parts, 1, -1 do
+		local p = State.orbit_parts[i]
+		State.orbit_parts[i] = nil
+		if p then pcall(function() p:Destroy() end) end
+	end
+	State.orbit_parts = {}
+	if State.orbit_folder then
+		local f = State.orbit_folder
+		State.orbit_folder = nil
+		pcall(function() f:Destroy() end)
+	end
+end
+
+function Game.clear_orbit()
+	destroy_orbit()
+end
+
+local function ensure_orbit_part(i, asset)
+	if not State.orbit_folder or not State.orbit_folder.Parent then
+		local f = Instance.new("Folder")
+		f.Name = "UmbrellaOrbit"
+		f.Parent = Workspace
+		State.orbit_folder = f
+	end
+	local p = State.orbit_parts[i]
+	if p and p.Parent == State.orbit_folder then
+		local m = p:FindFirstChild("Mesh")
+		if m and m.MeshId ~= asset then pcall(function() m.MeshId = asset end) end
+		return p
+	end
+	p = Instance.new("Part")
+	p.Name = "UmbrellaKnife"
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Massless = true
+	p.CastShadow = false
+	p.Size = Vector3.new(1, 1, 1)
+	p.Transparency = 0
+	p.Parent = State.orbit_folder
+	local m = Instance.new("SpecialMesh")
+	m.Name = "Mesh"
+	m.MeshType = Enum.MeshType.FileMesh
+	m.MeshId = asset
+	m.Parent = p
+	State.orbit_parts[i] = p
+	return p
+end
+
+function Game.orbit_step(dt)
+	if not cfg.spin.orbit then
+		if #State.orbit_parts > 0 or State.orbit_folder then destroy_orbit() end
+		return
+	end
+	local asset = "rbxassetid://" .. orbit_asset_id()
+	local count = clamp(math.floor(cfg.spin.orbit_count + 0.5), 1, 8)
+	State.orbit_angle = (State.orbit_angle + math.rad(cfg.spin.orbit_speed) * dt) % (math.pi * 2)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local alive = hum and hrp and hum.Health > 0
+	for i = 1, count do
+		local p = ensure_orbit_part(i, asset)
+		if alive then
+			local a = State.orbit_angle + (i - 1) * (math.pi * 2 / count)
+			local r = cfg.spin.orbit_radius
+			local pos = hrp.Position + Vector3.new(math.cos(a) * r, cfg.spin.orbit_height + math.sin(a * 2) * 0.4, math.sin(a) * r)
+			local tangent = Vector3.new(-math.sin(a), 0, math.cos(a))
+			p.Transparency = 0
+			pcall(function()
+				p.CFrame = CFrame.lookAt(pos, pos + tangent)
+			end)
+		else
+			p.Transparency = 1
+		end
+	end
+	for i = #State.orbit_parts, count + 1, -1 do
+		local p = State.orbit_parts[i]
+		State.orbit_parts[i] = nil
+		if p then pcall(function() p:Destroy() end) end
+	end
+end
+
+function Game.release_dynamics()
+	State.trigger_pos = nil
+	State.trigger_until = 0
+	State.af_last_pos = nil
+	if State.af_anchored then
+		local p = State.af_anchored
+		State.af_anchored = nil
+		pcall(function() p.Anchored = false end)
+	end
+end
+
+function Game.reset_runtime()
+	Game.release_dynamics()
+	destroy_orbit()
+end
+
 --============================================================ skin changer core
 local SKIN_DATA = [==[
-Gun|Emberbow|Emberbow|Ancient|t:109700223945658|109700223945658|0
-Gun|EmberbowChroma|Emberbow|Ancient|t:116169547934994|109700223945658|1
-Gun|Gingerscope|Gingerscope|Ancient|h:15666596216|15666469505|0
-Gun|Icepiercer|Icepiercer|Ancient|h:11874071041|11874071041|0
-Gun|Emptybringer|???|Godly|a:4751388150|4749071819|0
-Gun|EmptybringerChroma|???|Godly|a:4751388150|4749071819|1
-Gun|Bauble|Bauble|Godly|t:84481559639371|84481559639371|0
-Gun|BaubleChroma|Bauble|Godly|t:137938731902685|84481559639371|1
-Gun|Blizzard|Blizzard|Godly|t:88928894807422|88928894807422|0
-Gun|BlizzardChroma|Blizzard|Godly|t:139495852635932|88928894807422|1
-Gun|Blossom_G|Blossom|Godly|h:12339377105|12339377105|0
-Gun|AuroraGun|Borealis|Godly|t:108635848059846|108635848059846|0
-Gun|Constellation|Constellation|Godly|t:114197436469014|114197436469014|0
-Gun|ConstellationChroma|Constellation|Godly|t:98517109155878|114197436469014|1
-Gun|Darkshot|Darkshot|Godly|h:15080280688|15080280688|0
-Gun|TreeGun2023|Evergun|Godly|t:15694357721|15682703596|0
-Gun|TreeGun2023Chroma|Evergun|Godly|t:15694208971|15682703596|1
-Gun|Flora|Flora|Godly|t:139276091458016|138204709945147|0
-Gun|Gingermint_G|Gingermint|Godly|h:11872179646|11872179646|0
-Gun|Icebeam|Icebeam|Godly|h:8305000161|8311005531|0
-Gun|Iceblaster|Iceblaster|Godly|h:6121579464|6125814417|0
-Gun|Immortal|Immortal|Godly|t:112675577042738|112675577042738|0
-Gun|ImmortalChroma|Immortal|Godly|t:134963780553700|112675577042738|1
-Gun|Jinglegun|Jinglegun|Godly|h:6121678262|6125742758|0
-Gun|Laser|Laser|Godly|t:3187422496|238546983|0
-Gun|LaserChroma|Laser|Godly|t:3187422628|3187395952|1
-Gun|Makeshift|Makeshift|Godly|h:11229837140|11229837140|0
-Gun|Ocean_G|Ocean|Godly|t:13933165014|13945898892|0
-Gun|Plasmabeam|Plasmabeam|Godly|h:10014717343|10014717343|0
-Gun|Rainbow_G|Rainbow Gun|Godly|h:12966354606|12966354606|0
-Gun|Raygun|Raygun|Godly|t:139431943195380|139431943195380|0
-Gun|RaygunChroma|Raygun|Godly|t:83259634072260|139431943195380|1
-Gun|Sands|Sands|Godly|t:119213058412452|119213058412452|0
-Gun|SandsChroma|Sands|Godly|t:87010945460323|119213058412452|1
-Gun|Snowcannon|Snowcannon|Godly|t:129186939023729|129186939023729|0
-Gun|SnowcannonChroma|Snowcannon|Godly|t:110767110638211|129186939023729|1
-Gun|Spectre2022|Spectre|Godly|h:11229779932|11229779932|0
-Gun|SunsetGun|Sunrise|Godly|t:129480661108374|129480661108374|0
-Gun|SunsetGunChroma|Sunrise|Godly|t:124766755976937|129480661108374|1
-Gun|SwirlyGun|Swirly Gun|Godly|h:8305002569|8305264097|0
-Gun|SwirlyGunChroma|Swirly Gun|Godly|a:8311453396|8311393414|1
-Gun|TravelerGun|Traveler\'s Gun|Godly|h:15091442039|15091442039|0
-Gun|TravelerGunChroma|Traveler\'s Gun|Godly|t:15097920149|15097897227|1
-Gun|Treat|Treat|Godly|t:131626924640663|131626924640663|0
-Gun|TreatChroma|Treat|Godly|t:98449489175264|131626924640663|1
-Gun|WatergunChroma|Watergun|Godly|t:18351465514|18351401528|1
-Gun|XenoGun|Xenoshot|Godly|t:96859273002742|79722325448464|0
-Gun|Aquarium_G_2025|Aquarium|Legendary|t:129460052425837|129460052425837|0
-Gun|Arctic_G_2022|Arctic|Legendary|h:11834443783|11834443783|0
-Gun|Aurora_G_2021|Aurora|Legendary|h:8304766165|8304766165|0
-Gun|Cavern_G_2019|Cavern|Legendary|h:4534875511|4534875511|0
-Gun|Chromatic_G_2023|Chromatic|Legendary|h:12965339774|12965339774|0
-Gun|Embergun_G_2026|Embergun|Legendary|t:112181366049612|112181366049612|0
-Gun|Energized_G_2025|Energized|Legendary|t:114403390530326|114403390530326|0
-Gun|Frostfade_G_2023|Frostfade|Legendary|h:15635577623|15635577623|0
-Gun|Frozen_G_2025|Frozen|Legendary|t:90622014285727|90622014285727|0
-Gun|GhostG2018|Ghost|Legendary|h:2513741407|2513741407|0
-Gun|Ginger_G_2018|Ginger|Legendary|h:2669785821|2669785821|0
-Gun|Icedriller_G_2020|Icedriller|Legendary|h:6121866490|6121866490|0
-Gun|Latte_G_2023|Latte|Legendary|h:15413116029|15413116029|0
-Gun|Constellation_G_2024|Nightsky|Legendary|t:94311965719769|94311965719769|0
-Gun|Overseer|Overseer|Legendary|h:175668680|197830043|0
-Gun|Predator|Predator|Legendary|h:203810176|203810176|0
-Gun|Ripper_G_2020|Ripper|Legendary|h:5866460591|5866460591|0
-Gun|Bleed|Rupture|Legendary|h:315100702|315100702|0
-Gun|Shadow_G_2026|Shadow|Legendary|t:131289807674112|131289807674112|0
-Gun|Sparkle|Sparkle|Legendary|h:203869110|203869110|0
-Gun|Spectral_G_2021|Spectral|Legendary|h:7800255531|7800255531|0
-Gun|Splash_G|Splash|Legendary|h:4659626370|4659626370|0
-Gun|Traveler_G_2023|Traveler|Legendary|h:15091344462|15091344462|0
-Gun|TreeGun|Tree|Legendary|h:332497688|332497688|0
-Gun|Universe|Universe|Legendary|h:238546660|238546660|0
-Gun|Vampire_G_2022|Vampire|Legendary|h:11255503583|11255503583|0
-Gun|Viper|Viper|Legendary|h:160299600|196752926|0
-Gun|EmberbowBlue|Blue Emberbow|Unique|t:125978007268096|125978007268096|0
-Gun|SwirlyGunBlue|Blue Swirly|Unique|h:9552060741|9552060741|0
-Gun|Constellation_Bronze|Bronze Constellation|Unique|t:112811587103866|112811587103866|0
-Gun|EmberbowBronze|Bronze Emberbow|Unique|t:139484096143931|139484096143931|0
-Gun|BronzeIceblaster|Bronze Iceblaster|Unique|h:6404167442|6404167442|0
-Gun|IcepiercerBronze|Bronze Icepiercer|Unique|h:12226920195|12226920195|0
-Gun|RaygunBronze|Bronze Raygun|Unique|t:138881346504998|138881346504998|0
-Gun|SnowcannonBronze|Bronze Snowcannon|Unique|t:84743767811732|84743767811732|0
-Gun|SwirlyGunBronze|Bronze Swirly|Unique|h:9552063524|9552063524|0
-Gun|SlouseClownGun|Clown|Unique|h:4659627976|4659627976|0
-Gun|Constellation_Gold|Gold Constellation|Unique|t:132975248521820|132975248521820|0
-Gun|EmberbowGold|Gold Emberbow|Unique|t:71825759088413|71825759088413|0
-Gun|GoldIceblaster|Gold Iceblaster|Unique|h:6404165933|6404165933|0
-Gun|IcepiercerGold|Gold Icepiercer|Unique|h:12226688172|12226688172|0
-Gun|RaygunGold|Gold Raygun|Unique|t:76250851065456|76250851065456|0
-Gun|SnowcannonGold|Gold Snowcannon|Unique|t:115609046800090|115609046800090|0
-Gun|SwirlyGunGold|Gold Swirly|Unique|h:9552065167|9552065167|0
-Gun|Constellation_Red|Red Constellation|Unique|t:85766514163212|85766514163212|0
-Gun|RedIceblaster|Red Iceblaster|Unique|h:6404168049|6404168049|0
-Gun|IcepiercerRed|Red Icepiercer|Unique|h:12227133450|12227133450|0
-Gun|RaygunRed|Red Raygun|Unique|t:132354489228618|132354489228618|0
-Gun|SnowcannonRed|Red Snowcannon|Unique|t:110812086479763|110812086479763|0
-Gun|Constellation_Silver|Silver Constellation|Unique|t:100747436297625|100747436297625|0
-Gun|EmberbowSilver|Silver Emberbow|Unique|t:140351131077947|140351131077947|0
-Gun|SilverIceblaster|Silver Iceblaster|Unique|h:6404166698|6404166698|0
-Gun|IcepiercerSilver|Silver Icepiercer|Unique|h:12226843957|12226843957|0
-Gun|RaygunSilver|Silver Raygun|Unique|t:71511736314707|71511736314707|0
-Gun|SnowcannonSilver|Silver Snowcannon|Unique|t:83838802472095|83838802472095|0
-Gun|SwirlyGunSilver|Silver Swirly|Unique|h:9552064240|9552064240|0
-Gun|Ace|Ace|Rare|h:238546577|238546577|0
-Gun|Aurora_G_2019|Aurora|Rare|h:4534875165|4534875165|0
-Gun|Bacon|Bacon|Rare|h:238546467|238546467|0
-Gun|Butterflies_G_2025|Butterflies|Rare|t:135662872427976|135662872427976|0
-Gun|CandySwirl_G_2019|Candy Swirl|Rare|h:4534874602|4534874602|0
-Gun|CaneGun|Cane|Rare|h:332497187|332497187|0
-Gun|Cane_G_2018|Cane|Rare|h:2669785546|2669785546|0
-Gun|Catseye_G_2026|Catseye|Rare|t:76987905535653|76987905535653|0
-Gun|Dark_G_2023|Darkgun|Rare|h:15091406343|15091406343|0
-Gun|Frostflame_G_2024|Frostflame|Rare|t:114781759936576|114781759936576|0
-Gun|Galactic|Galactic|Rare|h:173913533|196752683|0
-Gun|Ghastly_G_2023|Ghastly|Rare|h:15091342564|15091342564|0
-Gun|Ghostfire_G_2022|Ghostfire|Rare|h:11284140034|11284140034|0
-Gun|Ghosts_G_2020|Ghosts|Rare|h:5866465099|5866465099|0
-Gun|GingerGun|Ginger|Rare|h:332497038|332497038|0
-Gun|Gingerbread_G_2022|Gingerbread|Rare|h:11834442414|11834442414|0
-Gun|Gingercookie_G_2025|Gingercookie|Rare|t:99160839686845|99160839686845|0
-Gun|Hacker|Hacker|Rare|h:203819271|203819271|0
-Gun|Heartbreak_G_2026|Heartbreak|Rare|t:79235438948261|79235438948261|0
-Gun|Hologram_G_2025|Hologram|Rare|t:108751717527377|108751717527377|0
-Gun|IceCamo_G_2021|Ice Camo|Rare|h:8304767724|8304767724|0
-Gun|Icicles_G_2018|Icicles|Rare|h:2669786044|2669786044|0
-Gun|Imbued|Imbued|Rare|h:162668312|196752718|0
-Gun|iRevolver|iRevolver|Rare|h:203809168|203809168|0
-Gun|Magma_G_2021|Magma|Rare|h:7800252572|7800252572|0
-Gun|Molten|Molten|Rare|h:203869308|203869308|0
-Gun|Monster|Monster|Rare|h:4210941474|4210941474|0
-Gun|Mummy|Mummy|Rare|h:315155591|315155591|0
-Gun|Neon_G_2023|Neon|Rare|h:15635560825|15635560825|0
-Gun|Neon_G_2025|Neon|Rare|t:134429631587448|134429631587448|0
-Gun|Nightfire|Nightfire|Rare|h:4659626966|4659626966|0
-Gun|Nuke_G_2023|Nuke|Rare|h:12965335931|12965335931|0
-Gun|PopArt_G_2025|Pop Art|Rare|t:90526048501163|90526048501163|0
-Gun|Prince_G_2026|Prince|Rare|t:87296563281923|87296563281923|0
-Gun|RainbowGun|Rainbow|Rare|h:3183640145|3183640145|0
-Gun|SilentNight_G_2020|Silent Night|Rare|h:6121862034|6121862034|0
-Gun|SnakebiteG|Snakebite|Rare|h:4210925026|4210925026|0
-Gun|Snowflake_G_2023|Snowflake|Rare|h:15635575718|15635575718|0
-Gun|Spearmint_G_2025|Spearmint|Rare|t:81352860339620|81352860339620|0
-Gun|Spitfire|Spitfire|Rare|h:159971321|197829561|0
-Gun|Starry_G_2021|Starry|Rare|h:8304772774|8304772774|0
-Gun|Sunset_G_2023|Sun|Rare|t:13944156090|13944155639|0
-Gun|Sunny_G_2025|Sunny|Rare|t:93906279038399|93906279038399|0
-Gun|Sunset_G_2026|Sunset|Rare|t:120907601916735|120907601916735|0
-Gun|ToxicG|Toxic|Rare|h:2513742519|2513742519|0
-Gun|Tree_G_2022|Tree|Rare|h:11834441321|11834441321|0
-Gun|VampireG2018|Vampire|Rare|h:2513742751|2513742751|0
-Gun|Watcher_G_2021|Watcher|Rare|h:7800256309|7800256309|0
-Gun|Wraith_G_2022|Wraith|Rare|h:11255504462|11255504462|0
-Gun|Xeno_G_2025|Xeno|Rare|t:139755862211442|139755862211442|0
-Gun|AduriteGun|Adurite|Uncommon|h:175668921|196752289|0
-Gun|Biogun|Biogun|Uncommon|h:4659627458|4659627458|0
-Gun|BluesteelGun|Bluesteel|Uncommon|h:162668203|196752379|0
-Gun|Bones2019|Bones|Uncommon|h:4210926347|4210926347|0
-Gun|Brains_G_2022|Brains|Uncommon|h:11284145298|11284145298|0
-Gun|Camo|Camo|Uncommon|h:160024789|196752456|0
-Gun|Canes_G_2023|Canes|Uncommon|h:15635558982|15635558982|0
-Gun|Caution|Caution|Uncommon|h:238546422|238546422|0
-Gun|Cheddar|Cheddar|Uncommon|h:203808317|203808317|0
-Gun|Cookie_G_2021|Cookie|Uncommon|h:8304771148|8304771148|0
-Gun|Drool_G_2026|Drool|Uncommon|t:127882805300276|127882805300276|0
-Gun|Eyes_G_2025|Eyes|Uncommon|t:90751163516480|90751163516480|0
-Gun|FallCamo_G_2021|Fall Camo|Uncommon|h:7800257544|7800257544|0
-Gun|Floral_G_2026|Floral|Uncommon|t:107508982214346|107508982214346|0
-Gun|Forest_G_2024|Forest|Uncommon|t:78199422065424|78199422065424|0
-Gun|Frozen_G_2019|Frozen|Uncommon|h:4534873956|4534873956|0
-Gun|Ghost_G_2026|Ghost|Uncommon|t:120512330305244|120512330305244|0
-Gun|Gingerbread_G_2019|Gingerbread|Uncommon|h:4534872116|4534872116|0
-Gun|Gingerbread_G_2020|Gingerbread|Uncommon|h:6121860619|6121860619|0
-Gun|Gingerbread_G_2021|Gingerbread|Uncommon|h:8304772140|8304772140|0
-Gun|Gingerbread_G_2025|Gingerbread|Uncommon|t:74908113882525|74908113882525|0
-Gun|Glow_G_2026|Glow|Uncommon|t:103256722738134|103256722738134|0
-Gun|Gothic_G_2021|Gothic|Uncommon|h:7800253970|7800253970|0
-Gun|Hazard_G_2022|Hazard|Uncommon|h:11255505449|11255505449|0
-Gun|Holly_G_2018|Holly|Uncommon|h:2669786261|2669786261|0
-Gun|Lava_G_2025|Lava|Uncommon|t:90170220549489|90170220549489|0
-Gun|Lights_G_2019|Lights|Uncommon|h:4534872673|4534872673|0
-Gun|LoveGun|Love|Uncommon|h:203867650|203867650|0
-Gun|Marina|Marina|Uncommon|h:203808190|203808190|0
-Gun|Meadow_G_2025|Meadow|Uncommon|t:107321881182350|107321881182350|0
-Gun|Melon_G_2023|Melon|Uncommon|t:13944154336|13944153861|0
-Gun|Mistletoe_G_2022|Mistletoe|Uncommon|h:11834438982|11834438982|0
-Gun|Moonlight_G_2022|Moonlight|Uncommon|h:11284143055|11284143055|0
-Gun|MummyG2018|Mummy|Uncommon|h:2513741663|2513741663|0
-Gun|Mummy_G_2020|Mummy|Uncommon|h:5866463755|5866463755|0
-Gun|Night|Night|Uncommon|h:159971385|197829003|0
-Gun|Nutcracker|Nutcracker|Uncommon|h:332497657|332497657|0
-Gun|Painted_G_2023|Painted|Uncommon|h:12965344675|12965344675|0
-Gun|Paws_G_2026|Paws|Uncommon|t:120089556380493|120089556380493|0
-Gun|Pirate|Pirate|Uncommon|h:3183639867|3183639867|0
-Gun|Portal_G_2020|Portal|Uncommon|h:5866461926|5866461926|0
-Gun|PotionG2018|Potion|Uncommon|h:2513742133|2513742133|0
-Gun|PumpkinPatch_G_2025|Pumpkin Patch|Uncommon|t:117088166092009|117088166092009|0
-Gun|Sketch|Sketch|Uncommon|h:203808108|203808108|0
-Gun|Snowflake_G_2018|Snowflake|Uncommon|h:2669786515|2669786515|0
-Gun|Snowflake_G_2022|Snowflake|Uncommon|h:11834437796|11834437796|0
-Gun|SnowmanGun|Snowman|Uncommon|h:332497603|332497603|0
-Gun|Snowman_G_2021|Snowman|Uncommon|h:8304766932|8304766932|0
-Gun|Snowman_G_2023|Snowman|Uncommon|h:15635572427|15635572427|0
-Gun|Cola|Soda|Uncommon|h:238546400|238546400|0
-Gun|Soda_G_2025|Soda|Uncommon|t:132525981806780|132525981806780|0
-Gun|Stars_G_2023|Stars|Uncommon|h:15635574031|15635574031|0
-Gun|Steel_G_2023|Steel|Uncommon|h:15091341552|15091341552|0
-Gun|Stockings_G_2022|Stockings|Uncommon|h:11834440319|11834440319|0
-Gun|Sweater_G_2018|Sweater|Uncommon|h:2669787088|2669787088|0
-Gun|Sweater_G_2025|Sweater|Uncommon|t:118557229750245|118557229750245|0
-Gun|Treats_G_2025|Treats|Uncommon|t:76537883908961|76537883908961|0
-Gun|Wooden|Wooden|Uncommon|h:238546356|238546356|0
-Gun|Ghosts_G_2021|Wraiths|Uncommon|h:7800251557|7800251557|0
-Gun|Gift_G_2020|Wrap|Uncommon|h:6121867603|6121867603|0
-Gun|WrappedGun|Wrapped|Uncommon|h:332497103|332497103|0
-Gun|Wrapped_G_2024|Wrapped|Uncommon|t:109929760056853|109929760056853|0
-Gun|ZombieG2018|Zombie|Uncommon|h:2513743298|2513743298|0
-Gun|ZombifiedG|Zombified|Uncommon|h:4210944924|4210944924|0
-Gun|Aliens_G_2021|Aliens|Common|h:7800250906|7800250906|0
-Gun|Apoc_G_2022|Apocalypse|Common|h:11255501940|11255501940|0
-Gun|Asteroid|Asteroid|Common|h:476599365|476599365|0
-Gun|BatsG|Bats|Common|h:2513741174|2513741174|0
-Gun|BigKill|Big Kill|Common|h:162669041|196752330|0
-Gun|Bit|Bit|Common|h:238549030|238549030|0
-Gun|Bombs_G_2026|Bombs|Common|t:87044885626913|87044885626913|0
-Gun|Bramble_G_2026|Bramble|Common|t:100301080549948|100301080549948|0
-Gun|Candied_G_2022|Candied|Common|h:11834435627|11834435627|0
-Gun|CandyCorn_G_2020|Candy Corn|Common|h:5866454590|5866454590|0
-Gun|CandyCorn_G_2022|Candy Corn|Common|h:11255558166|11255558166|0
-Gun|CandyCorn_G_2025|Candy Corn|Common|t:129781304866793|129781304866793|0
-Gun|CandyCorn_G_2026|CandyCorn|Common|t:129860191945341|129860191945341|0
-Gun|Cane_G_2021|Cane|Common|h:8304768700|8304768700|0
-Gun|Carved_G_2020|Carved|Common|h:5866457985|5866457985|0
-Gun|Cat_G_2021|Cat|Common|h:7800253444|7800253444|0
-Gun|Cherries_G_2026|Cherries|Common|t:96164363513384|96164363513384|0
-Gun|Clown_G|Clown|Common|h:4659627976|4659627976|0
-Gun|Coal_G_2018|Coal|Common|h:2669784920|2669784920|0
-Gun|Coal_G_2021|Coal|Common|h:8304769409|8304769409|0
-Gun|Coal_G_2022|Coal|Common|h:11834434264|11834434264|0
-Gun|Cold|Cold|Common|h:161309889|196752499|0
-Gun|Cracks_G_2021|Cracks|Common|h:7800254737|7800254737|0
-Gun|Darkness_G_2022|Darkness|Common|h:11255507374|11255507374|0
-Gun|DefaultGun|Default Gun|Common|a:197518111|196751820|0
-Gun|Duckies_G_2026|Duckies|Common|t:124567820488562|124567820488562|0
-Gun|ElfGun|Elf|Common|h:332767999|332767999|0
-Gun|Santa_G_2018|Elf|Common|h:2669785184|2669785184|0
-Gun|Elf_G_2023|Elf|Common|h:15635569893|15635569893|0
-Gun|Engraved|Engraved|Common|h:203807690|203807690|0
-Gun|Fall_G_2025|Fall|Common|t:78153346812503|78153346812503|0
-Gun|Fallout|Fallout|Common|h:175668592|196752601|0
-Gun|Fragile_G_2023|Fragile|Common|h:12965349193|12965349193|0
-Gun|Frosted_G_2019|Frosted|Common|h:4534866678|4534866678|0
-Gun|Frozen_G_2022|Frozen|Common|h:11834445016|11834445016|0
-Gun|Frozen_G_2023|Frozen|Common|h:15635571468|15635571468|0
-Gun|Giftbag_G_2020|Gift Bag|Common|h:6121864813|6121864813|0
-Gun|Gifts_G_2019|Gifts|Common|h:4534867381|4534867381|0
-Gun|GraveG|Grave|Common|h:2513731746|2513731746|0
-Gun|HauntedG|Haunted|Common|h:2513741901|2513741901|0
-Gun|HL2|HL2|Common|h:238546100|238546100|0
-Gun|Igloo_G_2024|Igloo|Common|t:95517099886712|95517099886712|0
-Gun|Infected_G_2022|Infected|Common|h:11255502768|11255502768|0
-Gun|Infiltrator|Infiltrator|Common|h:203806022|203806022|0
-Gun|Iron|Iron|Common|h:160201541|196752812|0
-Gun|Aid|Juice|Common|h:203807397|203807397|0
-Gun|Lights_G_2025|Lights|Common|t:104258636970738|104258636970738|0
-Gun|News|News|Common|h:238546032|238546032|0
-Gun|Ornament1Gun|Ornament1|Common|h:332497144|332497144|0
-Gun|Ornament2Gun|Ornament2|Common|h:332497550|332497550|0
-Gun|Ornaments_G_2020|Ornaments|Common|h:6121863515|6121863515|0
-Gun|Pea|Pea|Common|h:238545971|238545971|0
-Gun|Peppermint_G_2025|Peppermint|Common|t:73148873488539|73148873488539|0
-Gun|Pine_G_2019|Pine|Common|h:4534871260|4534871260|0
-Gun|Plaid_G_2026|Plaid|Common|t:121681210724670|121681210724670|0
-Gun|Pumpkin_G_2023|Pumpkin|Common|h:15091327743|15091327743|0
-Gun|RIP|RIP|Common|h:4210947993|4210947993|0
-Gun|SantaGun|Santa|Common|h:332496861|332496861|0
-Gun|Santa_G_2023|Santa|Common|h:15635550625|15635550625|0
-Gun|SlimeG|Slime|Common|h:2513742319|2513742319|0
-Gun|Snowball_G_2025|Snowball|Common|t:104416405402940|104416405402940|0
-Gun|Snowflakes_G_2019|Snowflakes|Common|h:4534866065|4534866065|0
-Gun|Snowman_G_2018|Snowman|Common|h:2669786846|2669786846|0
-Gun|Snowman_G_2022|Snowman|Common|h:11834436620|11834436620|0
-Gun|Splat|Splat|Common|h:3183639522|3183639522|0
-Gun|Star|Star|Common|h:203807904|203807904|0
-Gun|Starry_G_2020|Starry|Common|h:5930731295|5930731295|0
-Gun|Stickers_G_2021|Stickers|Common|h:7800257010|7800257010|0
-Gun|XmasStickers_G_2021|Stickers|Common|h:8304770115|8304770115|0
-Gun|StickersX_G_2022|Stickers|Common|h:11834432971|11834432971|0
-Gun|Summer_Stickers_G_2023|Stickers|Common|t:13944151909|13944151514|0
-Gun|Stickers_X_G_2024|Stickers|Common|t:91224254479440|91224254479440|0
-Gun|Stickers_G_2025|Stickers|Common|t:75123474631661|75123474631661|0
-Gun|StickersX_G_2025|Stickers|Common|t:127489830827583|127489830827583|0
-Gun|Stockings_G_2024|Stockings|Common|t:76288270695961|76288270695961|0
-Gun|Strawberries_G_2026|Strawberries|Common|t:128646835922561|128646835922561|0
-Gun|Striped_G_2025|Striped|Common|t:118530164125152|118530164125152|0
-Gun|Toy_G_2023|Toy|Common|t:13944153112|13944152795|0
-Gun|UFOs_G_2025|UFOs|Common|t:84030107970606|84030107970606|0
-Gun|Vines_G_2023|Vines|Common|h:15091402817|15091402817|0
-Gun|Eyes_G_2020|Watcher|Common|h:5866459380|5866459380|0
-Gun|WebbedG|Webbed|Common|h:4210936652|4210936652|0
-Gun|Webs_G_2022|Webs|Common|h:11284147880|11284147880|0
-Gun|Wolf_G_2026|Wolf|Common|t:137524176709656|137524176709656|0
-Gun|Wrapped_G_2018|Wrapped|Common|h:2669787533|2669787533|0
-Gun|AmericaGun|America|Classic|a:164676043|196751752|0
-Gun|Gun1|Cowboy|Classic|a:144290769|196752052|0
-Gun|GoldenGun|Golden|Classic|a:147835357|196751989|0
-Gun|Disint|Laser|Classic|a:54798135|196751943|0
-Gun|Phaser|Phaser|Classic|a:144325423|196752144|0
-Knife|Celestial|Celestial|Ancient|t:136673966529736|136673966529736|0
-Knife|ElderwoodScythe|Elderwood Scythe|Ancient|h:4468593654|4211148191|0
-Knife|Emberscythe|Emberscythe|Ancient|t:113246722870618|113246722870618|0
-Knife|EmberscytheChroma|Emberscythe|Ancient|t:97078043406069|113246722870618|1
-Knife|Gingerscythe_Ancient|Gingerscythe|Ancient|h:15683188776|15683188776|0
-Knife|Hallowscythe|Hallowscythe|Ancient|h:5877016863|5877016863|0
-Knife|Icebreaker|Icebreaker|Ancient|h:6121572723|6125729383|0
-Knife|IceHammer_Ancient|Icecrusher|Ancient|h:11855274019|11855274019|0
-Knife|Icewing|Icewing|Ancient|h:2669997196|3183085102|0
-Knife|Logchopper|Logchopper|Ancient|h:4528268775|4535644282|0
-Knife|Reaver_Ancient|Reaver|Ancient|h:7791640819|7791640819|0
-Knife|SwirlyAxe|Swirly Axe|Ancient|h:8304801000|8304801000|0
-Knife|Synthwave_Ancient|Synthwave|Ancient|t:133828016595037|133828016595037|0
-Knife|TravelerAxe|Traveler\'s Axe|Ancient|h:15070870271|15070870271|0
-Knife|UFOKnife|Alienbeam|Godly|t:77607127867154|77607127867154|0
-Knife|UFOKnifeChroma|Alienbeam|Godly|t:104256106059730|77607127867154|1
-Knife|AuroraKnife|Australis|Godly|t:101343256002049|101343256002049|0
-Knife|ZombieBat|Bat|Godly|h:11229814357|11229814357|0
+Knife|2015|2015|Common|h:199026945|199026945|0
+Knife|8bit|8bit|Common|a:198453482|198438554|0
+Knife|Abduction_K_2025|Abduction|Uncommon|a:107510647616718|107510647616718|0
+Knife|Abstract|Abstract|Rare|h:365569428|365569428|0
+Knife|Adurite|Adurite|Uncommon|a:192492943|196749885|0
+Knife|Alex|Alex|Common|h:546159020|546159020|0
+Knife|AmericaSword|Old Glory|Godly|h:446047742|473570051|0
+Knife|Apoc_K_2022|Apocalypse|Common|h:11254172968|11254172968|0
+Knife|Aqua|Aqua|Common|h:315501208|315501208|0
+Knife|Aquarium_K_2025|Aquarium|Legendary|a:80900354672590|80900354672590|0
+Knife|Arctic_K_2022|Arctic|Legendary|h:11834401547|11834401547|0
+Knife|Aurora_K_2019|Aurora|Rare|h:4534860689|4534860689|0
+Knife|Aurora_K_2021|Aurora|Legendary|h:8304750877|8304750877|0
+Knife|AuroraKnife|Australis|Godly|a:101343256002049|101343256002049|0
+Knife|Bats|Bats|Rare|h:531873625|531873625|0
+Knife|Bats_K_2020|Bats|Common|h:5930729222|5930729222|0
+Knife|Bats_K_2024|Bats|Common|a:0|104747488009018|0
+Knife|Bats_K_2025|Cats|Common|a:140366567839959|140366567839959|0
+Knife|Bats_K_2026|Bats|Uncommon|a:97796748868270|97796748868270|0
+Knife|BatsK|Bats|Common|h:2513732731|2513732731|0
+Knife|BattleAxe|BattleAxe|Godly|h:1133237368|1133237368|0
 Knife|BattleAxe2|BattleAxe II|Godly|h:2513535503|2513535503|0
-Knife|Beachy|Beachy|Godly|t:120888453565511|120888453565511|0
+Knife|Batwing|Glitch1|Common|h:196751515|196751515|0
+Knife|BaubleKnife|Ornament|Godly|a:111092946728824|111092946728824|0
+Knife|BaubleKnifeChroma|Ornament|Godly|t:116076334016329|111092946728824|1
+Knife|Beach_K_2023|Beach|Legendary|t:13944136198|13944135892|0
+Knife|Beachy|Beachy|Godly|a:120888453565511|120888453565511|0
 Knife|BeachyChroma|Beachy|Godly|t:111734394956319|120888453565511|1
+Knife|Bells_K_2023|Bells|Common|h:15635570486|15635570486|0
+Knife|Bio_K_2023|Bio|Rare|h:12965298174|12965298174|0
+Knife|Bioblade|Bioblade|Godly|a:4751540097|4751539262|0
+Knife|Bleached|Bleached|Common|h:315500879|315500879|0
+Knife|BloodKnife|Blood|Classic|a:144307188|473573464|0
 Knife|Bloom|Bloom|Godly|t:132419834610569|128553215441980|0
+Knife|Blossom|Blossom|Common|h:363150561|363150561|0
+Knife|Blossom_K_2026|Blossom|Uncommon|a:110160120309916|110160120309916|0
+Knife|BlueCamo_K_2022|Survivor Camo|Common|h:11254146743|11254146743|0
+Knife|BlueCandy|Blue Candy|Unique|h:1489495701|1489495701|0
 Knife|BlueSeer|Blue Seer|Godly|t:3184139996|3184125087|0
+Knife|Bluesteel|Bluesteel|Uncommon|h:159947939|196750197|0
+Knife|BlueVampiresEdge|Blue Vamp\'s Edge|Unique|h:12253491988|6084854835|0
 Knife|Boneblade|Boneblade|Godly|h:2513505477|2513505477|0
 Knife|BonebladeChroma|Boneblade|Godly|h:2513597845|2513598419|1
+Knife|Bones|Bones|Common|h:531873816|531873816|0
+Knife|Bones_K_2020|Bones|Rare|h:5872492951|5872492951|0
+Knife|Bones_K_2022|Boney|Common|h:11254152435|11254152435|0
+Knife|Bones_K_2024|Bones|Uncommon|a:0|76461209737867|0
+Knife|Borders|Borders|Common|a:198453499|198434881|0
+Knife|Brains|Brains|Common|h:531873956|531873956|0
+Knife|Brains2019|Brains|Uncommon|h:4210929184|4210929184|0
+Knife|Branches|Branches|Uncommon|h:4210943691|4210943691|0
+Knife|Brew_K_2026|Brew|Uncommon|a:122819917596476|122819917596476|0
+Knife|Broken_K_2023|Broken|Legendary|h:12339323856|12339323856|0
+Knife|BronzeCandy|Bronze Candy|Unique|h:1520189487|1520189487|0
+Knife|BronzeHallow|Bronze Hallow|Unique|h:2511342846|2511342846|0
+Knife|BronzeIcebreaker|Bronze Icebreaker|Unique|h:6404127119|6404127119|0
+Knife|BronzeVampiresEdge|Bronze Vamp\'s Edge|Unique|h:12253493272|6084842077|0
+Knife|Brush|Brush|Uncommon|h:365568602|365568602|0
+Knife|Bubbles_K_2026|Bubbles|Legendary|a:138388933477235|138388933477235|0
+Knife|Bullets_K_2026|Bullets|Common|a:135993253228227|135993253228227|0
+Knife|Bunnies_K_2025|Bunnies|Legendary|a:90549252812333|90549252812333|0
+Knife|Bunny|Bunny|Common|h:387874365|387874365|0
+Knife|CamoKnife|Camo|Uncommon|h:3183606225|3183606225|0
+Knife|Candied_K_2022|Candied|Common|h:11834384755|11834384755|0
+Knife|Candle_K_2020|Candle|Common|h:5872491708|5872491708|0
 Knife|Candleflame|Candleflame|Godly|h:7805833970|7805833970|0
 Knife|CandleflameChroma|Candleflame|Godly|a:7806149582|7806121918|1
+Knife|Candles_K_2024|Candles|Common|a:0|133654810681274|0
 Knife|Candy|Candy|Godly|h:332021011|332021011|0
+Knife|CandyCorn|CandyCorn|Common|h:1133337797|1133337797|0
+Knife|CandyCorn2019|Candy Corn|Common|h:4210934082|4210934082|0
+Knife|CandyCorn_K_2020|Candy Corn|Common|h:5866435364|5866435364|0
+Knife|CandyCorn_K_2022|Candy Corn|Common|h:11254057417|11254057417|0
+Knife|CandyCorn_K_2024|Candy Corn|Common|a:0|115093067149752|0
+Knife|CandyCorn_K_2025|Candy Corn|Common|a:86405207895194|86405207895194|0
+Knife|CandyCorn_K_2026|Candy Corn|Common|a:76239234099948|76239234099948|0
+Knife|CandySwirl_K_2019|Candy Swirl|Rare|h:4534860226|4534860226|0
+Knife|Cane|Cane|Rare|h:331140746|331140746|0
+Knife|Cane_K_2018|Cane|Rare|h:2669638508|2669638508|0
+Knife|Cane_K_2021|Cane|Common|h:8304750295|8304750295|0
+Knife|Canes_K_2023|Canes|Uncommon|h:15635574962|15635574962|0
+Knife|Cardboard|Cardboard|Common|h:235366729|235366729|0
+Knife|Carrot|Carrot|Common|h:387874071|387874071|0
+Knife|Carrot_K_2023|Carrot|Uncommon|h:12965307410|12965307410|0
+Knife|Carrot_K_2024|Carrot|Uncommon|a:0|16959771850|0
+Knife|Carrots_K_2025|Carrots|Common|a:76914260444878|76914260444878|0
+Knife|Carved_K_2020|Carved|Common|h:5866436906|5866436906|0
+Knife|Catseye_K_2026|Catseye|Rare|a:139022213069738|139022213069738|0
+Knife|Cavern_K_2019|Cavern|Legendary|h:4534861110|4534861110|0
+Knife|Celestial|Celestial|Ancient|a:136673966529736|136673966529736|0
+Knife|Celestial_Bronze|Bronze Celestial|Unique|a:119399643874968|119399643874968|0
+Knife|Celestial_Gold|Gold Celestial|Unique|a:104229967982042|104229967982042|0
+Knife|Celestial_Red|Red Celestial|Unique|a:119157529694972|119157529694972|0
+Knife|Celestial_Silver|Silver Celestial|Unique|a:90241292303974|90241292303974|0
+Knife|Checker|Checker|Uncommon|a:198461230|198443382|0
+Knife|Cheesy|Cheesy|Uncommon|a:198455898|198440101|0
+Knife|Cherry|Cherry|Common|h:6711852603|6711852603|0
+Knife|Chick_K_2025|Chick|Common|a:116361515042274|116361515042274|0
 Knife|Chill|Chill|Godly|h:332022166|332022166|0
+Knife|Chips|Blue|Uncommon|h:473626317|473626317|0
+Knife|Choco|Choco|Common|h:387874991|387874991|0
+Knife|Chromatic_K_2023|Chromatic|Legendary|h:12965304445|12965304445|0
+Knife|Circuit|Circuit|Uncommon|h:235366945|235366945|0
+Knife|Clan|Clan|Common|h:235366460|235366460|0
+Knife|Clockwork|Clockwork|Godly|h:360609441|473570519|0
+Knife|Clown|Clown|Common|h:315501118|315501118|0
+Knife|Clownfish_K_2024|Clownfish|Common|a:0|18322183619|0
+Knife|Coal|Coal|Common|h:1268699677|1268699677|0
+Knife|Coal_K_2018|Coal|Common|h:2669638285|2669638285|0
+Knife|Coal_K_2021|Coal|Common|h:8304751659|8304751659|0
+Knife|Coal_K_2022|Coal|Common|h:11834390120|11834390120|0
+Knife|Coconut_K_2025|Coconut|Common|a:75237025203058|75237025203058|0
+Knife|Combat|Combat|Common|h:3183604570|3183604570|0
+Knife|Combat2|Combat II|Common|h:4972196241|4972196241|0
+Knife|Constellation_K_2024|Nightstar|Legendary|a:113979322866878|113979322866878|0
+Knife|Cookie_K_2021|Cookie|Uncommon|h:8304752586|8304752586|0
 Knife|Cookieblade|Cookieblade|Godly|h:6121574620|6125733703|0
-Knife|Gingermint_K|Cookiecane|Godly|h:11855306927|11855306927|0
-Knife|Gingermint_KChroma|Cookiecane|Godly|t:11979596437|11873640255|1
+Knife|Copper|Copper|Common|h:3183605392|3183605392|0
+Knife|Corl|Corl|Common|h:546161858|546161858|0
+Knife|CottonCandy|Cotton Candy|Legendary|h:435933179|435933179|0
+Knife|Cowboy_K_2026|Cowboy|Rare|a:137905346768007|137905346768007|0
+Knife|Cracks_K_2021|Cracks|Common|h:7800224981|7800224981|0
+Knife|Cupid_K_2026|Cupid|Legendary|a:123955324398353|123955324398353|0
+Knife|Cursed_K_2024|Cursed|Legendary|a:0|132565936309463|0
+Knife|Damp|Damp|Rare|a:198461253|198443956|0
+Knife|Dark_K_2023|Darkknife|Rare|h:15091343579|15091343579|0
+Knife|Darkness_K_2022|Darkness|Common|h:11254081561|11254081561|0
 Knife|Darksword|Darksword|Godly|h:15080267070|15080267070|0
+Knife|Deathshard|Deathshard|Godly|t:3175017717|196750305|0
+Knife|DeathshardChroma|Deathshard|Godly|t:3187397317|3187390667|1
+Knife|Decorated_K_2025|Decorated|Uncommon|a:124860763249593|124860763249593|0
+Knife|DeepSea|Deep Sea|Rare|h:4659634072|4659634072|0
+Knife|DefaultKnife|Default Knife|Common|t:584555920|196750384|0
+Knife|Denis|Denis|Common|h:546161062|546161062|0
+Knife|Dew|Black|Rare|h:473626646|473626646|0
+Knife|Doge|Doge|Uncommon|h:235371276|235371276|0
+Knife|Dolphins_K_2025|Dolphins|Common|a:133219566412887|133219566412887|0
+Knife|Donut|Donut|Uncommon|h:235366815|235366815|0
+Knife|Doritos|Purple|Rare|h:473626740|473626740|0
+Knife|Drool_K_2026|Drool|Uncommon|a:98538217869001|98538217869001|0
+Knife|Dungeon|Dungeon|Rare|h:4210920512|4210920512|0
+Knife|Eclipse_K_2023|Eclipse|Uncommon|h:15091404278|15091404278|0
+Knife|Eco|Eco|Common|h:365567889|365567889|0
+Knife|Ecto|Ecto|Common|h:1133331679|1133331679|0
 Knife|Eggblade|Eggblade|Godly|a:6607512359|6607277825|0
+Knife|Eggs|Egg|Common|h:387875405|387875405|0
 Knife|ElderwoodKnife|Elderwood Blade|Godly|h:11254879631|11262771067|0
+Knife|ElderwoodKnifeBlue|Blue Elderwood|Unique|h:11505913287|11505913287|0
+Knife|ElderwoodKnifeBronze|Bronze Elderwood|Unique|h:11505914752|11505914752|0
 Knife|ElderwoodKnifeChroma|Elderwood Blade|Godly|a:11255021976|11254975176|1
-Knife|Embersickle|Embersickle|Godly|t:113946366917108|113946366917108|0
+Knife|ElderwoodKnifeGold|Gold Elderwood|Unique|h:11505917850|11505917850|0
+Knife|ElderwoodKnifeSilver|Silver Elderwood|Unique|h:11505916486|11505916486|0
+Knife|ElderwoodScythe|Elderwood Scythe|Ancient|h:4468593654|4211148191|0
+Knife|Elf|Elf|Common|h:331746317|331746317|0
+Knife|Elf2017|Elf|Common|h:1268703023|1268703023|0
+Knife|Elite|Elite|Legendary|h:241095344|241095344|0
+Knife|EliteBlue|Blue Elite|Legendary|h:1269374321|1269374321|0
+Knife|EliteGreen|Green Elite|Legendary|h:332754554|332731156|0
+Knife|Emberknife_K_2026|Emberknife|Legendary|a:112982010307079|112982010307079|0
+Knife|Emberscythe|Emberscythe|Ancient|a:113246722870618|113246722870618|0
+Knife|EmberscytheChroma|Emberscythe|Ancient|t:97078043406069|113246722870618|1
+Knife|Embersickle|Embersickle|Godly|a:113946366917108|113946366917108|0
 Knife|EmbersickleChroma|Embersickle|Godly|t:78843406455139|113946366917108|1
+Knife|Emerald|Emerald|Legendary|a:198461276|198444909|0
+Knife|Energized_K_2025|Energized|Legendary|a:86258299490709|86258299490709|0
 Knife|Eternal|Eternal|Godly|h:538706317|619605312|0
 Knife|Eternal2|Eternal II|Godly|h:2545253030|2545253030|0
 Knife|Eternal3|Eternal III|Godly|t:3281170430|3279011390|0
 Knife|Eternal4|Eternal IV|Godly|h:4999958740|4999958740|0
 Knife|EternalCane|Eternalcane|Godly|h:4488391411|4488391411|0
-Knife|TreeKnife2023|Evergreen|Godly|t:15694357137|15667157715|0
-Knife|TreeKnife2023Chroma|Evergreen|Godly|t:15694192241|15694110573|1
-Knife|Frostbite|Frostbite|Godly|a:4528373246|4528484880|0
-Knife|Gemstone|Gemstone|Godly|t:3183657748|3183598040|0
-Knife|GemstoneChroma|Gemstone|Godly|t:3183657875|3183597816|1
-Knife|Ghostblade|Ghostblade|Godly|h:4217586790|4221789003|0
-Knife|Gingerblade|Gingerblade|Godly|h:2669336659|2669336659|0
-Knife|GingerbladeChroma|Gingerblade|Godly|h:2672351679|2672349340|1
-Knife|Gingerscythe_Godly|Gingerscythe|Godly|h:15683175970|15683175970|0
-Knife|HallowsBlade|Hallow\'s Blade|Godly|h:1132775323|1132775323|0
-Knife|Hallow|Hallow\'s Edge|Godly|h:531878205|531878205|0
-Knife|HeartWand|Heart Wand|Godly|t:118334707962654|118334707962654|0
-Knife|HeartWandChroma|Heart Wand|Godly|t:99154743764163|78479059410850|1
-Knife|Heartblade|Heartblade|Godly|a:6413214382|6413145922|0
-Knife|Heat|Heat|Godly|t:3187444758|201238541|0
-Knife|HeatChroma|Heat|Godly|t:3187444849|3187395238|1
-Knife|Icecream|Icecream|Godly|t:87189663191639|87189663191639|0
-Knife|IcecreamChroma|Icecream|Godly|t:71468636903740|87189663191639|1
-Knife|IceHammer_Godly|Icecrusher|Godly|h:11855282546|11855282546|0
-Knife|Iceflake|Iceflake|Godly|h:8304818186|8304818186|0
-Knife|Mortal|Mortal|Godly|t:72199828838672|72199828838672|0
-Knife|MortalChroma|Mortal|Godly|t:85510985265018|72199828838672|1
-Knife|Nebula|Nebula|Godly|h:6598123521|6598123521|0
-Knife|OrangeSeer|Orange Seer|Godly|t:3184139504|3184124504|0
-Knife|BaubleKnife|Ornament|Godly|t:111092946728824|111092946728824|0
-Knife|BaubleKnifeChroma|Ornament|Godly|t:116076334016329|111092946728824|1
-Knife|Peppermint|Peppermint|Godly|h:6076067750|6085035357|0
-Knife|Phantom2022|Phantom|Godly|h:11229732037|11229732037|0
-Knife|Plasmablade|Plasmablade|Godly|h:10014680882|10014680882|0
-Knife|Prismatic|Prismatic|Godly|h:5360359935|5360359935|0
-Knife|PurpleSeer|Purple Seer|Godly|t:3184140119|3184125244|0
-Knife|Rainbow_K|Rainbow|Godly|h:12966184630|12966184630|0
-Knife|Reaver_Godly|Reaver|Godly|h:7791511648|7791511648|0
-Knife|RedSeer|Red Seer|Godly|t:3184139367|3184122829|0
-Knife|Sakura_K|Sakura|Godly|h:12339366064|12339366064|0
-Knife|Saw|Saw|Godly|t:3187397991|235381341|0
-Knife|SawChroma|Saw|Godly|t:3187398132|3187392992|1
-Knife|TheSeer|Seer|Godly|t:3184139765|198441783|0
-Knife|SeerChroma|Seer|Godly|t:3184140321|3184125538|1
-Knife|Slasher|Slasher|Godly|t:3187398274|315506122|0
-Knife|SlasherChroma|Slasher|Godly|t:3187398385|3187393285|1
-Knife|SnowDagger|Snow Dagger|Godly|t:95328449981238|95328449981238|0
-Knife|SnowDaggerChroma|Snow Dagger|Godly|t:128749805685925|95328449981238|1
-Knife|Snowstorm|Snowstorm|Godly|t:70973050894155|70973050894155|0
-Knife|SnowstormChroma|Snowstorm|Godly|t:94202294092932|70973050894155|1
-Knife|SunsetKnife|Sunset|Godly|t:103526268515240|103526268515240|0
-Knife|SunsetKnifeChroma|Sunset|Godly|t:118232478609755|103526268515240|1
-Knife|Sweet|Sweet|Godly|t:126937716954396|126937716954396|0
-Knife|SweetChroma|Sweet|Godly|t:90923771881248|126937716954396|1
-Knife|SwirlyBlade|Swirly Blade|Godly|h:8304805693|8304805693|0
-Knife|Synthwave_Godly|Synthwave|Godly|t:116075729415230|15683175970|0
-Knife|Turkey2023|Turkey|Godly|t:15413162319|15413149176|0
-Knife|VampiresEdge|Vampire\'s Edge|Godly|h:5873256998|5873256998|0
-Knife|Waves_K|Waves|Godly|t:13933066522|13945892398|0
-Knife|XenoKnife|Xenoknife|Godly|t:115021756767182|100576599313371|0
-Knife|YellowSeer|Yellow Seer|Godly|t:3184139648|3184124768|0
-Knife|Aquarium_K_2025|Aquarium|Legendary|t:80900354672590|80900354672590|0
-Knife|Arctic_K_2022|Arctic|Legendary|h:11834401547|11834401547|0
-Knife|Aurora_K_2021|Aurora|Legendary|h:8304750877|8304750877|0
-Knife|Beach_K_2023|Beach|Legendary|t:13944136198|13944135892|0
-Knife|EliteBlue|Blue Elite|Legendary|h:1269374321|1269374321|0
-Knife|Broken_K_2023|Broken|Legendary|h:12339323856|12339323856|0
-Knife|Bubbles_K_2026|Bubbles|Legendary|t:138388933477235|138388933477235|0
-Knife|Bunnies_K_2025|Bunnies|Legendary|t:90549252812333|90549252812333|0
-Knife|Cavern_K_2019|Cavern|Legendary|h:4534861110|4534861110|0
-Knife|Chromatic_K_2023|Chromatic|Legendary|h:12965304445|12965304445|0
-Knife|CottonCandy|Cotton Candy|Legendary|h:435933179|435933179|0
-Knife|Cupid_K_2026|Cupid|Legendary|t:123955324398353|123955324398353|0
-Knife|Elite|Elite|Legendary|h:241095344|241095344|0
-Knife|Emberknife_K_2026|Emberknife|Legendary|t:112982010307079|112982010307079|0
-Knife|Emerald|Emerald|Legendary|a:198461276|198444909|0
-Knife|Energized_K_2025|Energized|Legendary|t:86258299490709|86258299490709|0
+Knife|Euro|Euro|Common|h:305504173|305504173|0
+Knife|Eyeball_K_2022|Eyeball|Common|h:11254065007|11254065007|0
+Knife|Eyes_K_2020|Watcher|Common|h:5866438542|5866438542|0
 Knife|Fade|Fade|Legendary|h:315501640|315501640|0
-Knife|Frostfade_K_2023|Frostfade|Legendary|h:15635565488|15635565488|0
-Knife|Frozen_K_2025|Frozen|Legendary|t:108996627787763|108996627787763|0
-Knife|Fusion|Fusion|Legendary|h:365569686|365569686|0
-Knife|GhostK2018|Ghost|Legendary|h:2513732969|2513732969|0
-Knife|Ginger_K_2018|Ginger|Legendary|h:2669638742|2669638742|0
-Knife|Gingerscythe_Legendary|Gingerscythe|Legendary|h:15683140564|15683140564|0
-Knife|Golden_K_2026|Golden|Legendary|t:117280525154459|117280525154459|0
-Knife|EliteGreen|Green Elite|Legendary|h:332754554|332731156|0
-Knife|GreenFire|Green Fire|Legendary|h:1268706374|1268706374|0
-Knife|Icecracker_K_2020|Icecracker|Legendary|h:6121848805|6121848805|0
-Knife|IceHammer_Legendary|Icecrusher|Legendary|h:11855361567|11855361567|0
-Knife|JD|JD|Legendary|h:566867312|566867312|0
-Knife|Latte_K_2023|Latte|Legendary|h:15413114703|15413114703|0
-Knife|Midnight|Midnight|Legendary|a:197664126|197663897|0
-Knife|Constellation_K_2024|Nightstar|Legendary|t:113979322866878|113979322866878|0
-Knife|OverseerKnife|Overseer|Legendary|a:198458910|198441413|0
-Knife|Plasmite|Plasmite|Legendary|h:161369368|196750899|0
-Knife|PredatorKnife|Predator|Legendary|h:235372015|235372015|0
-Knife|Reaver_Legendary|Reaver|Legendary|h:7791485669|7791485669|0
-Knife|RedFire|Red Fire|Legendary|h:1269256860|1269256860|0
-Knife|Ripper_K_2020|Ripper|Legendary|h:5866441301|5866441301|0
-Knife|Rune|Rune|Legendary|h:3183607894|3183607894|0
-Knife|SantasMagic|Santa\'s Magic|Legendary|h:4535483042|4535483042|0
-Knife|SantasSpirit|Santa\'s Spirit|Legendary|h:6123357775|6123357775|0
-Knife|Scratch|Scratch|Legendary|h:531873371|531873371|0
-Knife|ScratchBlue|Scratch|Legendary|h:1133316381|1133316381|0
-Knife|MLG|Shiny|Legendary|h:473626979|473626979|0
-Knife|Skulls|Skulls|Legendary|h:4210915060|4210915060|0
-Knife|Spectral_K_2021|Spectral|Legendary|h:7800226793|7800226793|0
-Knife|Splash|Splash|Legendary|h:235371439|235371439|0
-Knife|Synthwave_Legendary|Synthwave|Legendary|t:132040985617451|132040985617451|0
-Knife|Traveler_K_2023|Traveler|Legendary|h:15091407901|15091407901|0
-Knife|Tree|Tree|Legendary|h:331745577|331745577|0
-Knife|Vampire_K_2022|Vampire|Legendary|h:11254125546|11254125546|0
-Knife|Web|Web|Legendary|h:315104004|315104004|0
-Knife|Witched|Witched|Legendary|h:4210938270|4210938270|0
-Knife|BlueCandy|Blue Candy|Unique|h:1489495701|1489495701|0
-Knife|ElderwoodKnifeBlue|Blue Elderwood|Unique|h:11505913287|11505913287|0
-Knife|LogchopperBlue|Blue Logchopper|Unique|h:4753353471|4753353471|0
-Knife|SwirlyAxeBlue|Blue Swirly|Unique|h:9552048857|9552048857|0
-Knife|BlueVampiresEdge|Blue Vamp\'s Edge|Unique|h:12253491988|6084854835|0
-Knife|BronzeCandy|Bronze Candy|Unique|h:1520189487|1520189487|0
-Knife|Celestial_Bronze|Bronze Celestial|Unique|t:119399643874968|119399643874968|0
-Knife|ElderwoodKnifeBronze|Bronze Elderwood|Unique|h:11505914752|11505914752|0
-Knife|BronzeHallow|Bronze Hallow|Unique|h:2511342846|2511342846|0
-Knife|BronzeIcebreaker|Bronze Icebreaker|Unique|h:6404127119|6404127119|0
-Knife|IceHammerBronze|Bronze Icecrusher|Unique|h:12227148356|12227148356|0
-Knife|LogchopperBronze|Bronze Logchopper|Unique|h:4753354123|4753354123|0
-Knife|SnowDaggerBronze|Bronze Snow Dagger|Unique|t:134312132943601|134312132943601|0
-Knife|SwirlyAxeBronze|Bronze Swirly|Unique|h:9552050165|9552050165|0
-Knife|TravelerAxeBronze|Bronze Traveler\'s|Unique|h:15695407020|15695407020|0
-Knife|BronzeVampiresEdge|Bronze Vamp\'s Edge|Unique|h:12253493272|6084842077|0
-Knife|SlouseClown|Clown|Unique|h:315501118|315501118|0
-Knife|Sorry|Corrupt|Unique|h:197879343|197879343|0
-Knife|GoldCandy|Gold Candy|Unique|h:1520188792|1520188792|0
-Knife|Celestial_Gold|Gold Celestial|Unique|t:104229967982042|104229967982042|0
-Knife|ElderwoodKnifeGold|Gold Elderwood|Unique|h:11505917850|11505917850|0
-Knife|GoldHallow|Gold Hallow|Unique|h:2511340308|2511340308|0
-Knife|GoldIcebreaker|Gold Icebreaker|Unique|h:6404115112|6404115112|0
-Knife|IceHammerGold|Gold Icecrusher|Unique|h:12227137860|12227137860|0
-Knife|LogchopperGold|Gold Logchopper|Unique|h:4753354638|4753354638|0
-Knife|SnowDaggerGold|Gold Snow Dagger|Unique|t:70701057041846|70701057041846|0
-Knife|SwirlyAxeGold|Gold Swirly|Unique|h:9552054920|9552054920|0
-Knife|TravelerAxeGold|Gold Traveler\'s|Unique|h:15695408631|15695408631|0
-Knife|GoldVampiresEdge|Gold Vamp\'s Edge|Unique|h:12253496571|6084838617|0
-Knife|Celestial_Red|Red Celestial|Unique|t:119157529694972|119157529694972|0
-Knife|RedHallow|Red Hallow|Unique|h:2511343130|2511343130|0
-Knife|RedIcebreaker|Red Icebreaker|Unique|h:6404129111|6404129111|0
-Knife|IceHammerRed|Red Icecrusher|Unique|h:12227186408|12227186408|0
-Knife|SnowDaggerRed|Red Snow Dagger|Unique|t:87617250559234|87617250559234|0
-Knife|TravelerAxeRed|Red Traveler\'s|Unique|h:15695405379|15695405379|0
-Knife|SilverCandy|Silver Candy|Unique|h:1520190188|1520190188|0
-Knife|Celestial_Silver|Silver Celestial|Unique|t:90241292303974|90241292303974|0
-Knife|ElderwoodKnifeSilver|Silver Elderwood|Unique|h:11505916486|11505916486|0
-Knife|SilverHallow|Silver Hallow|Unique|h:2511341094|2511341094|0
-Knife|SilverIcebreaker|Silver Icebreaker|Unique|h:6404126280|6404126280|0
-Knife|IceHammerSilver|Silver Icecrusher|Unique|h:12227142478|12227142478|0
-Knife|LogchopperSilver|Silver Logchopper|Unique|h:4753352581|4753352581|0
-Knife|SnowDaggerSilver|Silver Snow Dagger|Unique|t:128427983277729|128427983277729|0
-Knife|SwirlyAxeSilver|Silver Swirly|Unique|h:9552051805|9552051805|0
-Knife|TravelerAxeSilver|Silver Traveler\'s|Unique|h:15695407742|15695407742|0
-Knife|SilverVampiresEdge|Silver Vamp\'s Edge|Unique|h:12253494893|6084840560|0
-Knife|Abstract|Abstract|Rare|h:365569428|365569428|0
-Knife|Aurora_K_2019|Aurora|Rare|h:4534860689|4534860689|0
-Knife|Bats|Bats|Rare|h:531873625|531873625|0
-Knife|Bio_K_2023|Bio|Rare|h:12965298174|12965298174|0
-Knife|Dew|Black|Rare|h:473626646|473626646|0
-Knife|Bones_K_2020|Bones|Rare|h:5872492951|5872492951|0
-Knife|CandySwirl_K_2019|Candy Swirl|Rare|h:4534860226|4534860226|0
-Knife|Cane|Cane|Rare|h:331140746|331140746|0
-Knife|Cane_K_2018|Cane|Rare|h:2669638508|2669638508|0
-Knife|Catseye_K_2026|Catseye|Rare|t:139022213069738|139022213069738|0
-Knife|Cowboy_K_2026|Cowboy|Rare|t:137905346768007|137905346768007|0
-Knife|Runic_K_2022|Curse|Rare|h:11254123390|11254123390|0
-Knife|Damp|Damp|Rare|a:198461253|198443956|0
-Knife|Dark_K_2023|Darkknife|Rare|h:15091343579|15091343579|0
-Knife|DeepSea|Deep Sea|Rare|h:4659634072|4659634072|0
-Knife|Dungeon|Dungeon|Rare|h:4210920512|4210920512|0
-Knife|Floral_K_2023|Floral|Rare|t:13944135218|13944134705|0
-Knife|Frostflame_K_2024|Frostflame|Rare|t:104988218477551|104988218477551|0
-Knife|Galaxy|Galaxy|Rare|a:192480941|196750422|0
-Knife|Ghastly_K_2023|Ghastly|Rare|h:15091407068|15091407068|0
-Knife|Ginger|Ginger|Rare|h:331744703|331744703|0
-Knife|Gingerbread2017|Gingerbread|Rare|h:1268705527|1268705527|0
-Knife|Gingerbread_K_2022|Gingerbread|Rare|h:11834399071|11834399071|0
-Knife|Gingercookie_K_2025|Gingercookie|Rare|t:111408683823094|111408683823094|0
-Knife|GreenMarble|Green Marble|Rare|h:1133366830|1133366830|0
-Knife|Heart_K_2023|Heart|Rare|h:12339327069|12339327069|0
-Knife|Hologram_K_2025|Hologram|Rare|t:77773918675860|77773918675860|0
-Knife|Icicles_K_2018|Icicles|Rare|h:2669639638|2669639638|0
-Knife|Jack|Jack|Rare|h:315099010|315099010|0
-Knife|Korblox|Korblox|Rare|h:315501501|315501501|0
-Knife|Krypto|Krypto|Rare|a:198458841|198440414|0
-Knife|Laser_K_2026|Laser|Rare|t:76785021563290|76785021563290|0
-Knife|Logcutter_K_2024|Logcutter|Rare|t:71088901904009|71088901904009|0
-Knife|MagmaK|Magma|Rare|h:1133317890|1133317890|0
-Knife|Magma_K_2021|Magma|Rare|h:7800225996|7800225996|0
-Knife|Survivors_K_2022|Makeshift|Rare|h:11254180750|11254180750|0
-Knife|MoltenKnife|Molten|Rare|h:235371809|235371809|0
-Knife|Musical|Musical|Rare|h:365569566|365569566|0
-Knife|Nether|Nether|Rare|a:197657098|197656593|0
-Knife|Nova|Nova|Rare|h:235371686|235371686|0
-Knife|OrangeMarble|Orange Marble|Rare|h:531873011|531873011|0
-Knife|Painted_K_2023|Painted|Rare|h:12965311567|12965311567|0
-Knife|Phaser_K_2026|Phaser|Rare|t:88433569053641|88433569053641|0
-Knife|Pier_K_2026|Pier|Rare|t:127570773123670|127570773123670|0
-Knife|PopArt_K_2025|Pop Art|Rare|t:123269723073737|123269723073737|0
-Knife|Portal_K_2020|Portal|Rare|h:5866444722|5866444722|0
-Knife|Doritos|Purple|Rare|h:473626740|473626740|0
-Knife|Rainbow|Rainbow|Rare|h:159747377|196750963|0
-Knife|Raven_K_2026|Raven|Rare|t:118998301681341|118998301681341|0
-Knife|Serpent_K_2026|Serpent|Rare|t:134945464741168|134945464741168|0
-Knife|SilentNight_K_2020|Silent Night|Rare|h:6121851313|6121851313|0
-Knife|Sleigh_K_2024|Sleigh|Rare|t:74917318027165|74917318027165|0
-Knife|SnakebiteK|Snakebite|Rare|h:4210939388|4210939388|0
-Knife|Snowflakes_K_2020|Snowflakes|Rare|h:6123338102|6123338102|0
-Knife|Snowglobe_K_2023|Snowglobe|Rare|h:15635576863|15635576863|0
-Knife|Snowy2017|Snowy|Rare|h:1268705947|1268705947|0
-Knife|Space|Space|Rare|h:3183607442|3183607442|0
-Knife|Spearmint_K_2025|Spearmint|Rare|t:98506456649552|98506456649552|0
-Knife|Spectrum|Spectrum|Rare|a:198458862|198441038|0
-Knife|Squire|Squire|Rare|h:315501560|315501560|0
-Knife|Starry_K_2021|Starry|Rare|h:8304757707|8304757707|0
-Knife|Swirl_K_2021|Swirl|Rare|h:8304757110|8304757110|0
-Knife|ToxicK|Toxic|Rare|h:2513734535|2513734535|0
-Knife|Tree_K_2022|Tree|Rare|h:11834400185|11834400185|0
-Knife|Tree_K_2023|Tree|Rare|h:15635563249|15635563249|0
-Knife|Tropical_K_2025|Tropical|Rare|t:111291962899457|111291962899457|0
-Knife|VampireK2018|Vampire|Rare|h:2513734708|2513734708|0
-Knife|Vortex|Vortex|Rare|h:235371508|235371508|0
-Knife|Watcher_K_2021|Watcher|Rare|h:7800227475|7800227475|0
-Knife|Wraith_K_2022|Wraith|Rare|h:11254118399|11254118399|0
-Knife|Xeno_K_2025|Xeno|Rare|t:80492487454400|80492487454400|0
-Knife|Sweet_K_2026|Yummy|Rare|t:113677688954146|113677688954146|0
-Knife|Zombified_K_2022|Zombified|Rare|h:11254182560|11254182560|0
-Knife|Abduction_K_2025|Abduction|Uncommon|t:107510647616718|107510647616718|0
-Knife|Adurite|Adurite|Uncommon|a:192492943|196749885|0
-Knife|Bats_K_2026|Bats|Uncommon|t:97796748868270|97796748868270|0
-Knife|Blossom_K_2026|Blossom|Uncommon|t:110160120309916|110160120309916|0
-Knife|Chips|Blue|Uncommon|h:473626317|473626317|0
-Knife|Bluesteel|Bluesteel|Uncommon|h:159947939|196750197|0
-Knife|Brains2019|Brains|Uncommon|h:4210929184|4210929184|0
-Knife|Branches|Branches|Uncommon|h:4210943691|4210943691|0
-Knife|Brew_K_2026|Brew|Uncommon|t:122819917596476|122819917596476|0
-Knife|Brush|Brush|Uncommon|h:365568602|365568602|0
-Knife|CamoKnife|Camo|Uncommon|h:3183606225|3183606225|0
-Knife|Canes_K_2023|Canes|Uncommon|h:15635574962|15635574962|0
-Knife|Carrot_K_2023|Carrot|Uncommon|h:12965307410|12965307410|0
-Knife|Checker|Checker|Uncommon|a:198461230|198443382|0
-Knife|Cheesy|Cheesy|Uncommon|a:198455898|198440101|0
-Knife|Circuit|Circuit|Uncommon|h:235366945|235366945|0
-Knife|Cookie_K_2021|Cookie|Uncommon|h:8304752586|8304752586|0
-Knife|Decorated_K_2025|Decorated|Uncommon|t:124860763249593|124860763249593|0
-Knife|Doge|Doge|Uncommon|h:235371276|235371276|0
-Knife|Donut|Donut|Uncommon|h:235366815|235366815|0
-Knife|Drool_K_2026|Drool|Uncommon|t:98538217869001|98538217869001|0
-Knife|Eclipse_K_2023|Eclipse|Uncommon|h:15091404278|15091404278|0
+Knife|Fang|Fang|Godly|t:3187397768|198442811|0
+Knife|FangChroma|Fang|Godly|t:3187397850|3187392501|1
+Knife|Fanta|Orange|Common|h:473626025|473626025|0
 Knife|Fireplace_K_2023|Fireplace|Uncommon|h:15635558021|15635558021|0
+Knife|Flames|Flames|Godly|h:585873746|585873746|0
+Knife|Floral_K_2023|Floral|Rare|t:13944135218|13944134705|0
+Knife|FlowerwoodKnife|Flowerwood|Godly|a:0|16963860501|0
+Knife|Fragile_K_2023|Fragile|Common|h:12965294432|12965294432|0
+Knife|Frostbite|Frostbite|Godly|a:4528373246|4528484880|0
+Knife|Frosted_K_2019|Frosted|Common|h:4534853444|4534853444|0
+Knife|Frostfade_K_2023|Frostfade|Legendary|h:15635565488|15635565488|0
+Knife|Frostflame_K_2024|Frostflame|Rare|a:104988218477551|104988218477551|0
+Knife|Frostsaber|Frostsaber|Godly|h:1268934541|1269580035|0
 Knife|Frosty|Frosty|Uncommon|h:1268704507|1268704507|0
 Knife|Frozen_K_2019|Frozen|Uncommon|h:4534857523|4534857523|0
+Knife|Frozen_K_2022|Frozen|Common|h:11834404402|11834404402|0
+Knife|Frozen_K_2023|Frozen|Common|h:15635556891|15635556891|0
+Knife|Frozen_K_2025|Frozen|Legendary|a:108996627787763|108996627787763|0
+Knife|Fusion|Fusion|Legendary|h:365569686|365569686|0
 Knife|Future|Future|Uncommon|a:197639041|197638833|0
+Knife|Galaxy|Galaxy|Rare|a:192480941|196750422|0
+Knife|Gemstone|Gemstone|Godly|t:3183657748|3183598040|0
+Knife|GemstoneChroma|Gemstone|Godly|t:3183657875|3183597816|1
+Knife|Ghastly_K_2023|Ghastly|Rare|h:15091407068|15091407068|0
+Knife|Ghostblade|Ghostblade|Godly|h:4217586790|4221789003|0
+Knife|GhostK2018|Ghost|Legendary|h:2513732969|2513732969|0
+Knife|GhostKnife|Ghost|Classic|a:144268841|473574401|0
 Knife|GhostRbx_K_2022|Ghostly|Uncommon|h:11117375743|11117375743|0
 Knife|Ghosts_K_2020|Ghosts|Uncommon|h:5866442790|5866442790|0
+Knife|Ghosts_K_2021|Wraiths|Uncommon|h:7808362279|7808362279|0
+Knife|Ghosts_K_2023|Ghosts|Common|h:15091326116|15091326116|0
+Knife|Ghosts_K_2024|Ghosts|Common|a:0|134681523511387|0
+Knife|Ghosty|Ghosty|Common|h:531873080|531873080|0
+Knife|Gift_K_2020|Wrap|Uncommon|h:6121854816|6121854816|0
+Knife|Giftbag_K_2020|Gift Bag|Common|h:6121847170|6121847170|0
 Knife|Gifted|Gifted|Uncommon|a:197627734|197626358|0
+Knife|Gifts_K_2019|Gifts|Common|h:4534856285|4534856285|0
+Knife|Gifts_K_2024|Gifts|Common|a:129290011017110|129290011017110|0
+Knife|Giftwrap_K_2021|Giftwrap|Common|h:8304754179|8304754179|0
+Knife|Ginger|Ginger|Rare|h:331744703|331744703|0
+Knife|Ginger_K_2018|Ginger|Legendary|h:2669638742|2669638742|0
+Knife|Gingerblade|Gingerblade|Godly|h:2669336659|2669336659|0
+Knife|GingerbladeChroma|Gingerblade|Godly|h:2672351679|2672349340|1
+Knife|Gingerbread2017|Gingerbread|Rare|h:1268705527|1268705527|0
 Knife|Gingerbread_K_2019|Gingerbread|Uncommon|h:4534856940|4534856940|0
 Knife|Gingerbread_K_2020|Gingerbread|Uncommon|h:6121850031|6121850031|0
-Knife|Gingerbread_K_2025|Gingerbread|Uncommon|t:134478959354477|134478959354477|0
-Knife|Gingerheart_K_2024|Gingerheart|Uncommon|t:115273559455814|115273559455814|0
+Knife|Gingerbread_K_2022|Gingerbread|Rare|h:11834399071|11834399071|0
+Knife|Gingerbread_K_2025|Gingerbread|Uncommon|a:134478959354477|134478959354477|0
+Knife|Gingercookie_K_2025|Gingercookie|Rare|a:111408683823094|111408683823094|0
+Knife|Gingerheart_K_2024|Gingerheart|Uncommon|a:115273559455814|115273559455814|0
+Knife|Gingermint_K|Cookiecane|Godly|h:11855306927|11855306927|0
+Knife|Gingermint_KChroma|Cookiecane|Godly|t:11979596437|11873640255|1
+Knife|Gingerscythe|Gingerscythe|Rare|h:15683138101|15683138101|0
+Knife|Gingerscythe_Ancient|Gingerscythe|Ancient|h:15683188776|15683188776|0
+Knife|Gingerscythe_Blue|Blue Gingerscythe|Unique|a:0|16964448042|0
+Knife|Gingerscythe_Bronze|Bronze Gingerscythe|Unique|a:0|16964449392|0
+Knife|Gingerscythe_Godly|Gingerscythe|Godly|h:15683175970|15683175970|0
+Knife|Gingerscythe_Gold|Gold Gingerscythe|Unique|a:0|16964452491|0
+Knife|Gingerscythe_Legendary|Gingerscythe|Legendary|h:15683140564|15683140564|0
+Knife|Gingerscythe_Silver|Silver Gingerscythe|Unique|a:0|16964450895|0
 Knife|Glowy_K_2023|Glowy|Uncommon|h:15091403551|15091403551|0
+Knife|GoldCandy|Gold Candy|Unique|h:1520188792|1520188792|0
+Knife|Golden_K_2026|Golden|Legendary|a:117280525154459|117280525154459|0
+Knife|GoldHallow|Gold Hallow|Unique|h:2511340308|2511340308|0
+Knife|GoldIcebreaker|Gold Icebreaker|Unique|h:6404115112|6404115112|0
+Knife|GoldVampiresEdge|Gold Vamp\'s Edge|Unique|h:12253496571|6084838617|0
+Knife|Goo|Goo|Common|h:237336076|237336076|0
 Knife|Gothic_K_2021|Gothic|Uncommon|h:7800221141|7800221141|0
 Knife|Graffiti|Graffiti|Uncommon|h:4659634630|4659634630|0
-Knife|HauntedHouse_K_2026|Haunted House|Uncommon|t:88703397021163|88703397021163|0
+Knife|GraveK|Grave|Common|h:2513728474|2513728474|0
+Knife|GreenCamo_K_2022|Zombie Camo|Common|h:11254145154|11254145154|0
+Knife|GreenFire|Green Fire|Legendary|h:1268706374|1268706374|0
+Knife|GreenMarble|Green Marble|Rare|h:1133366830|1133366830|0
+Knife|Grind|Grind|Common|h:305503942|305503942|0
+Knife|Hallow|Hallow\'s Edge|Godly|h:531878205|531878205|0
+Knife|HallowsBlade|Hallow\'s Blade|Godly|h:1132775323|1132775323|0
+Knife|Hallowscythe|Hallowscythe|Ancient|h:5877016863|5877016863|0
+Knife|Handsaw|Handsaw|Godly|h:332042435|473572138|0
+Knife|Hardened|Hardened|Common|h:3183605810|3183605810|0
+Knife|Haunted_K_2021|Haunted|Common|h:7800222135|7800222135|0
+Knife|HauntedHouse_K_2025|Haunted|Common|a:90194465176219|90194465176219|0
+Knife|HauntedHouse_K_2026|Haunted House|Uncommon|a:88703397021163|88703397021163|0
+Knife|HauntedK|Haunted|Common|h:2513733741|2513733741|0
 Knife|Hazard_K_2022|Hazard|Uncommon|h:11254083234|11254083234|0
 Knife|Hazmat|Hazmat|Uncommon|h:315501297|315501297|0
+Knife|Heart_K_2023|Heart|Rare|h:12339327069|12339327069|0
+Knife|Heartblade|Heartblade|Godly|a:6413214382|6413145922|0
+Knife|Hearts|Hearts|Common|a:363362737|363352211|0
+Knife|Hearts_K_2026|Hearts|Common|a:99939659856909|99939659856909|0
+Knife|HeartWand|Heart Wand|Godly|a:118334707962654|118334707962654|0
+Knife|HeartWandChroma|Heart Wand|Godly|t:99154743764163|78479059410850|1
+Knife|Heat|Heat|Godly|t:3187444758|201238541|0
+Knife|HeatChroma|Heat|Godly|t:3187444849|3187395238|1
+Knife|Hexed_K_2026|Hexed|Common|a:131817568341292|131817568341292|0
 Knife|HighTech|High Tech|Uncommon|h:4659635055|4659635055|0
 Knife|Hive|Hive|Uncommon|h:315501434|315501434|0
 Knife|Holly_K_2018|Holly|Uncommon|h:2669638990|2669638990|0
-Knife|Jigsaw|Jigsaw|Uncommon|h:365569126|365569126|0
-Knife|Jack_K_2022|Lantern|Uncommon|h:11254093910|11254093910|0
-Knife|Lava_K_2025|Lava|Uncommon|t:131417913843701|131417913843701|0
-Knife|Lights_K_2019|Lights|Uncommon|h:4534858185|4534858185|0
-Knife|Lucky|Lucky|Uncommon|h:365569265|365569265|0
-Knife|Marble_K_2023|Marble|Uncommon|h:12965302237|12965302237|0
-Knife|Melon|Melon|Uncommon|h:315501369|315501369|0
-Knife|Meltdown_K_2023|Meltdown|Uncommon|h:15091340751|15091340751|0
-Knife|Missing|Missing|Uncommon|a:198455936|198439692|0
-Knife|Mistletoe_K_2022|Mistletoe|Uncommon|h:11834394793|11834394793|0
-Knife|Moons|Moons|Uncommon|h:531873154|531873154|0
-Knife|MummyK|Mummy|Uncommon|h:1133352032|1133352032|0
-Knife|MummyK2018|Mummy|Uncommon|h:2513733542|2513733542|0
-Knife|Mummy_K_2020|Mummy|Uncommon|h:5866447521|5866447521|0
-Knife|Neopolitan_K_2026|Neopolitan|Uncommon|t:73980008491741|73980008491741|0
-Knife|Ornaments_K_2025|Ornaments|Uncommon|t:132504094164819|132504094164819|0
-Knife|Paper|Paper|Uncommon|h:235366870|235366870|0
-Knife|LMFAO|Pink|Uncommon|h:473626473|473626473|0
-Knife|PolarBear_K_2025|Polar Bear|Uncommon|t:120422092957504|120422092957504|0
-Knife|Pool_K_2025|Pool|Uncommon|t:112511843095202|112511843095202|0
-Knife|Noodle_K_2023|Pool Noodle|Uncommon|t:13944133313|13944132845|0
-Knife|Popsicle_K_2023|Popsicle|Uncommon|t:13944131578|13944131195|0
-Knife|Potion|Potion|Uncommon|h:1133366632|1133366632|0
-Knife|PotionK2018|Potion|Uncommon|h:2513733987|2513733987|0
-Knife|Pumpkin_K_2020|Pumpkin|Uncommon|h:5872490600|5872490600|0
-Knife|PumpkinPatch_K_2025|Pumpkin|Uncommon|t:119626042140839|119626042140839|0
-Knife|PumpkinPie_K_2023|Pumpkin Pie|Uncommon|h:15413117611|15413117611|0
-Knife|Snoop|Red|Uncommon|h:473626150|473626150|0
-Knife|Retro_K_2025|Retro|Uncommon|t:85299848190695|85299848190695|0
-Knife|Rose_K_2023|Rose|Uncommon|h:12339325736|12339325736|0
-Knife|Skelly_K_2026|Skelly|Uncommon|t:138633100901651|138633100901651|0
-Knife|Skulls_K_2021|Skulls|Uncommon|h:7800220325|7800220325|0
-Knife|Snowflake_K_2018|Snowflake|Uncommon|h:2669639913|2669639913|0
-Knife|Snowflake_K_2022|Snowflake|Uncommon|h:11834397133|11834397133|0
-Knife|Snowman|Snowman|Uncommon|h:331745799|331745799|0
-Knife|Snowman_K_2021|Snowman|Uncommon|h:8304753468|8304753468|0
-Knife|Snowman_K_2024|Snowman|Uncommon|t:85751270338066|85751270338066|0
-Knife|Snowy|Snowy|Uncommon|h:332011125|332011125|0
-Knife|Soda_K_2025|Soda|Uncommon|t:89899263078420|89899263078420|0
-Knife|Stalker|Stalker|Uncommon|a:198455980|198439107|0
-Knife|Starry_K_2026|Starry|Uncommon|t:130537925107449|130537925107449|0
-Knife|Stars_K_2023|Stars|Uncommon|h:15635559978|15635559978|0
-Knife|Steel_K_2023|Steel|Uncommon|h:15091405483|15091405483|0
-Knife|Stockings_K_2022|Stockings|Uncommon|h:11834392930|11834392930|0
-Knife|Sweater|Sweater|Uncommon|h:1268704902|1268704902|0
-Knife|Sweater_K_2018|Sweater|Uncommon|h:2669640567|2669640567|0
-Knife|Sweater_K_2025|Sweater|Uncommon|t:102130993592804|102130993592804|0
-Knife|Tiger|Tiger|Uncommon|h:3183606579|3183606579|0
-Knife|Treats_K_2025|Treats|Uncommon|t:115298865715727|115298865715727|0
-Knife|Tree2017|Tree|Uncommon|h:1268704124|1268704124|0
-Knife|Tree_K_2021|Tree|Uncommon|h:8304756423|8304756423|0
-Knife|Turtles_K_2026|Turtles|Uncommon|t:77271917200992|77271917200992|0
-Knife|Vampire|Vampire|Uncommon|h:531873248|531873248|0
-Knife|VoidRbx|Void|Uncommon|h:11548082732|11548082732|0
-Knife|Wanwood|Wanwood|Uncommon|a:192132094|196751441|0
-Knife|Webs|Webs|Uncommon|h:1133325465|1133325465|0
-Knife|Witch_K_2022|Witchbrew|Uncommon|h:11254115609|11254115609|0
-Knife|Wolf|Wolf|Uncommon|h:531873487|531873487|0
-Knife|Ghosts_K_2021|Wraiths|Uncommon|h:7808362279|7808362279|0
-Knife|Gift_K_2020|Wrap|Uncommon|h:6121854816|6121854816|0
-Knife|Wrapped|Wrapped|Uncommon|h:331745500|331745500|0
-Knife|Wrapped_K_2024|Wrapped|Uncommon|t:72638846676083|72638846676083|0
-Knife|Wreaths_K_2024|Wreaths|Uncommon|t:78432760615312|78432760615312|0
-Knife|ZombieK2018|Zombie|Uncommon|h:2513734908|2513734908|0
-Knife|Zombie_K_2021|Zombie|Uncommon|h:7800222975|7800222975|0
-Knife|Zombie_K_2023|Zombie|Uncommon|h:15091339932|15091339932|0
-Knife|ZombifiedK|Zombified|Uncommon|h:4210928053|4210928053|0
-Knife|2015|2015|Common|h:199026945|199026945|0
-Knife|8bit|8bit|Common|a:198453482|198438554|0
-Knife|Alex|Alex|Common|h:546159020|546159020|0
-Knife|Apoc_K_2022|Apocalypse|Common|h:11254172968|11254172968|0
-Knife|Aqua|Aqua|Common|h:315501208|315501208|0
-Knife|BatsK|Bats|Common|h:2513732731|2513732731|0
-Knife|Bats_K_2020|Bats|Common|h:5930729222|5930729222|0
-Knife|Bells_K_2023|Bells|Common|h:15635570486|15635570486|0
-Knife|Bleached|Bleached|Common|h:315500879|315500879|0
-Knife|Blossom|Blossom|Common|h:363150561|363150561|0
-Knife|Bones|Bones|Common|h:531873816|531873816|0
-Knife|Bones_K_2022|Boney|Common|h:11254152435|11254152435|0
-Knife|Borders|Borders|Common|a:198453499|198434881|0
-Knife|Brains|Brains|Common|h:531873956|531873956|0
-Knife|Pepper|Brown|Common|h:473625645|473625645|0
-Knife|Bullets_K_2026|Bullets|Common|t:135993253228227|135993253228227|0
-Knife|Bunny|Bunny|Common|h:387874365|387874365|0
-Knife|Candied_K_2022|Candied|Common|h:11834384755|11834384755|0
-Knife|Candle_K_2020|Candle|Common|h:5872491708|5872491708|0
-Knife|CandyCorn2019|Candy Corn|Common|h:4210934082|4210934082|0
-Knife|CandyCorn_K_2020|Candy Corn|Common|h:5866435364|5866435364|0
-Knife|CandyCorn_K_2022|Candy Corn|Common|h:11254057417|11254057417|0
-Knife|CandyCorn_K_2025|Candy Corn|Common|t:86405207895194|86405207895194|0
-Knife|CandyCorn_K_2026|Candy Corn|Common|t:76239234099948|76239234099948|0
-Knife|CandyCorn|CandyCorn|Common|h:1133337797|1133337797|0
-Knife|Cane_K_2021|Cane|Common|h:8304750295|8304750295|0
-Knife|Cardboard|Cardboard|Common|h:235366729|235366729|0
-Knife|Carrot|Carrot|Common|h:387874071|387874071|0
-Knife|Carrots_K_2025|Carrots|Common|t:76914260444878|76914260444878|0
-Knife|Carved_K_2020|Carved|Common|h:5866436906|5866436906|0
-Knife|Bats_K_2025|Cats|Common|t:140366567839959|140366567839959|0
-Knife|Cherry|Cherry|Common|h:6711852603|6711852603|0
-Knife|Chick_K_2025|Chick|Common|t:116361515042274|116361515042274|0
-Knife|Choco|Choco|Common|h:387874991|387874991|0
-Knife|Clan|Clan|Common|h:235366460|235366460|0
-Knife|Clown|Clown|Common|h:315501118|315501118|0
-Knife|Coal|Coal|Common|h:1268699677|1268699677|0
-Knife|Coal_K_2018|Coal|Common|h:2669638285|2669638285|0
-Knife|Coal_K_2021|Coal|Common|h:8304751659|8304751659|0
-Knife|Coal_K_2022|Coal|Common|h:11834390120|11834390120|0
-Knife|Coconut_K_2025|Coconut|Common|t:75237025203058|75237025203058|0
-Knife|Combat|Combat|Common|h:3183604570|3183604570|0
-Knife|Combat2|Combat II|Common|h:4972196241|4972196241|0
-Knife|Copper|Copper|Common|h:3183605392|3183605392|0
-Knife|Corl|Corl|Common|h:546161858|546161858|0
-Knife|Cracks_K_2021|Cracks|Common|h:7800224981|7800224981|0
-Knife|Darkness_K_2022|Darkness|Common|h:11254081561|11254081561|0
-Knife|DefaultKnife|Default Knife|Common|t:584555920|196750384|0
-Knife|Denis|Denis|Common|h:546161062|546161062|0
-Knife|Dolphins_K_2025|Dolphins|Common|t:133219566412887|133219566412887|0
-Knife|Eco|Eco|Common|h:365567889|365567889|0
-Knife|Ecto|Ecto|Common|h:1133331679|1133331679|0
-Knife|Eggs|Egg|Common|h:387875405|387875405|0
-Knife|Elf|Elf|Common|h:331746317|331746317|0
-Knife|Elf2017|Elf|Common|h:1268703023|1268703023|0
-Knife|Skull_K_2023|Etched|Common|h:15091321393|15091321393|0
-Knife|Euro|Euro|Common|h:305504173|305504173|0
-Knife|Eyeball_K_2022|Eyeball|Common|h:11254065007|11254065007|0
-Knife|Fragile_K_2023|Fragile|Common|h:12965294432|12965294432|0
-Knife|Frosted_K_2019|Frosted|Common|h:4534853444|4534853444|0
-Knife|Frozen_K_2022|Frozen|Common|h:11834404402|11834404402|0
-Knife|Frozen_K_2023|Frozen|Common|h:15635556891|15635556891|0
-Knife|Ghosts_K_2023|Ghosts|Common|h:15091326116|15091326116|0
-Knife|Ghosty|Ghosty|Common|h:531873080|531873080|0
-Knife|RbxScary_K_2023|Ghoulish|Common|h:14967668214|14967668214|0
-Knife|Giftbag_K_2020|Gift Bag|Common|h:6121847170|6121847170|0
-Knife|Gifts_K_2019|Gifts|Common|h:4534856285|4534856285|0
-Knife|Gifts_K_2024|Gifts|Common|t:129290011017110|129290011017110|0
-Knife|Giftwrap_K_2021|Giftwrap|Common|h:8304754179|8304754179|0
-Knife|Batwing|Glitch1|Common|h:196751515|196751515|0
-Knife|RandLuger|Glitch2|Common|h:196751515|196751515|0
-Knife|Goo|Goo|Common|h:237336076|237336076|0
-Knife|GraveK|Grave|Common|h:2513728474|2513728474|0
-Knife|Marley|Green|Common|h:473625785|473625785|0
-Knife|Grind|Grind|Common|h:305503942|305503942|0
-Knife|Hardened|Hardened|Common|h:3183605810|3183605810|0
-Knife|HauntedK|Haunted|Common|h:2513733741|2513733741|0
-Knife|Haunted_K_2021|Haunted|Common|h:7800222135|7800222135|0
-Knife|HauntedHouse_K_2025|Haunted|Common|t:90194465176219|90194465176219|0
-Knife|Hearts|Hearts|Common|a:363362737|363352211|0
-Knife|Hearts_K_2026|Hearts|Common|t:99939659856909|99939659856909|0
-Knife|Hexed_K_2026|Hexed|Common|t:131817568341292|131817568341292|0
-Knife|HotChocolate_K_2024|Hot Chocolate|Common|t:133307062463653|133307062463653|0
+Knife|Hologram_K_2025|Hologram|Rare|a:77773918675860|77773918675860|0
+Knife|HotChocolate_K_2024|Hot Chocolate|Common|a:133307062463653|133307062463653|0
 Knife|Hunter_K_2022|Hunter|Common|h:11254154978|11254154978|0
 Knife|Ice|Ice|Common|a:191976710|196750668|0
-Knife|Igloo_K_2024|Igloo|Common|t:73203940450745|73203940450745|0
+Knife|Icebreaker|Icebreaker|Ancient|h:6121572723|6125729383|0
+Knife|Icecracker_K_2020|Icecracker|Legendary|h:6121848805|6121848805|0
+Knife|Icecream|Icecream|Godly|a:87189663191639|87189663191639|0
+Knife|IcecreamChroma|Icecream|Godly|t:71468636903740|87189663191639|1
+Knife|IceDragon|Ice Dragon|Godly|h:585846454|585872642|0
+Knife|Iceflake|Iceflake|Godly|h:8304818186|8304818186|0
+Knife|IceHammer|Icecrusher|Rare|h:11855360152|11855360152|0
+Knife|IceHammer_Ancient|Icecrusher|Ancient|h:11855274019|11855274019|0
+Knife|IceHammer_Godly|Icecrusher|Godly|h:11855282546|11855282546|0
+Knife|IceHammer_Legendary|Icecrusher|Legendary|h:11855361567|11855361567|0
+Knife|IceHammerBronze|Bronze Icecrusher|Unique|h:12227148356|12227148356|0
+Knife|IceHammerGold|Gold Icecrusher|Unique|h:12227137860|12227137860|0
+Knife|IceHammerRed|Red Icecrusher|Unique|h:12227186408|12227186408|0
+Knife|IceHammerSilver|Silver Icecrusher|Unique|h:12227142478|12227142478|0
+Knife|IceShard|Ice Shard|Godly|h:1268710824|1268710824|0
+Knife|Icewing|Icewing|Ancient|h:2669997196|3183085102|0
+Knife|Icicles_K_2018|Icicles|Rare|h:2669639638|2669639638|0
+Knife|Igloo_K_2024|Igloo|Common|a:73203940450745|73203940450745|0
 Knife|Indy|Indy|Common|h:305506951|305506951|0
 Knife|Infected|Infected|Common|h:200953094|200953094|0
 Knife|Infected_K_2022|Infected|Common|h:11254175272|11254175272|0
+Knife|Jack|Jack|Rare|h:315099010|315099010|0
+Knife|Jack_K_2022|Lantern|Uncommon|h:11254093910|11254093910|0
+Knife|JD|JD|Legendary|h:566867312|566867312|0
+Knife|Jellyfish_K_2024|Jellyfish|Uncommon|a:0|18322181701|0
+Knife|Jigsaw|Jigsaw|Uncommon|h:365569126|365569126|0
+Knife|Knife1|Splitter|Classic|a:143820641|473574001|0
+Knife|Kool|Yellow|Common|h:473625906|473625906|0
+Knife|Korblox|Korblox|Rare|h:315501501|315501501|0
+Knife|Kraken_K_2024|Kraken|Rare|a:0|116059045830205|0
+Knife|Krypto|Krypto|Rare|a:198458841|198440414|0
+Knife|Laser_K_2026|Laser|Rare|a:76785021563290|76785021563290|0
+Knife|Latte_K_2023|Latte|Legendary|h:15413114703|15413114703|0
+Knife|Lava_K_2025|Lava|Uncommon|a:131417913843701|131417913843701|0
 Knife|Leaf|Leaf|Common|h:4659636452|4659636452|0
 Knife|Leaves_K_2023|Leaves|Common|h:15091400883|15091400883|0
-Knife|Leaves_K_2025|Leaves|Common|t:73486056426142|73486056426142|0
-Knife|Lights_K_2025|Lights|Common|t:71228862432065|71228862432065|0
+Knife|Leaves_K_2025|Leaves|Common|a:73486056426142|73486056426142|0
+Knife|Lights_K_2019|Lights|Uncommon|h:4534858185|4534858185|0
+Knife|Lights_K_2025|Lights|Common|a:71228862432065|71228862432065|0
 Knife|Linked|Linked|Common|a:198453528|198433893|0
+Knife|LMFAO|Pink|Uncommon|h:473626473|473626473|0
 Knife|Log|Log|Common|h:365567962|365567962|0
+Knife|Logchopper|Logchopper|Ancient|h:4528268775|4535644282|0
+Knife|LogchopperBlue|Blue Logchopper|Unique|h:4753353471|4753353471|0
+Knife|LogchopperBronze|Bronze Logchopper|Unique|h:4753354123|4753354123|0
+Knife|LogchopperGold|Gold Logchopper|Unique|h:4753354638|4753354638|0
+Knife|LogchopperSilver|Silver Logchopper|Unique|h:4753352581|4753352581|0
+Knife|Logcutter_K_2024|Logcutter|Rare|a:71088901904009|71088901904009|0
 Knife|Love|Love|Common|h:196750845|196750845|0
 Knife|Love_K_2023|Love|Common|h:12339328595|12339328595|0
 Knife|Lovely|Lovely|Common|h:4659635584|4659635584|0
+Knife|Lucky|Lucky|Uncommon|h:365569265|365569265|0
+Knife|Magma_K_2021|Magma|Rare|h:7800225996|7800225996|0
+Knife|MagmaK|Magma|Rare|h:1133317890|1133317890|0
+Knife|Marble_K_2023|Marble|Uncommon|h:12965302237|12965302237|0
+Knife|Marley|Green|Common|h:473625785|473625785|0
+Knife|Melon|Melon|Uncommon|h:315501369|315501369|0
+Knife|Meltdown_K_2023|Meltdown|Uncommon|h:15091340751|15091340751|0
+Knife|Midnight|Midnight|Legendary|a:197664126|197663897|0
+Knife|Missing|Missing|Uncommon|a:198455936|198439692|0
+Knife|Mistletoe_K_2022|Mistletoe|Uncommon|h:11834394793|11834394793|0
+Knife|MLG|Shiny|Legendary|h:473626979|473626979|0
+Knife|molten|TestItem|Common|h:11254158802|11254158802|0
+Knife|MoltenKnife|Molten|Rare|h:235371809|235371809|0
+Knife|Monster_K_2024|Monster|Uncommon|a:0|109292073070223|0
 Knife|Moon_K_2021|Moon|Common|h:7800224197|7800224197|0
+Knife|Moons|Moons|Uncommon|h:531873154|531873154|0
+Knife|Moons_K_2024|Moons|Uncommon|a:0|91446990047399|0
+Knife|Mortal|Mortal|Godly|a:72199828838672|72199828838672|0
+Knife|MortalChroma|Mortal|Godly|t:85510985265018|72199828838672|1
 Knife|Mummified|Mummified|Common|h:4210946577|4210946577|0
+Knife|Mummy_K_2020|Mummy|Uncommon|h:5866447521|5866447521|0
+Knife|MummyK|Mummy|Uncommon|h:1133352032|1133352032|0
+Knife|MummyK2018|Mummy|Uncommon|h:2513733542|2513733542|0
+Knife|Musical|Musical|Rare|h:365569566|365569566|0
+Knife|Nebula|Nebula|Godly|h:6598123521|6598123521|0
 Knife|Neon|Neon|Common|h:159746637|198566885|0
+Knife|Neopolitan_K_2026|Neopolitan|Uncommon|a:73980008491741|73980008491741|0
+Knife|Nether|Nether|Rare|a:197657098|197656593|0
+Knife|Nightblade|Nightblade|Godly|h:475478854|475478854|0
+Knife|NikKnife|Nik\'s Scythe|Ancient|h:2533350813|2533351841|0
+Knife|Noodle_K_2023|Pool Noodle|Uncommon|t:13944133313|13944132845|0
+Knife|Nova|Nova|Rare|h:235371686|235371686|0
 Knife|Oily|Oily|Common|h:315501170|315501170|0
 Knife|Ollie|Ollie|Common|h:305504399|305504399|0
-Knife|Fanta|Orange|Common|h:473626025|473626025|0
+Knife|OrangeMarble|Orange Marble|Rare|h:531873011|531873011|0
+Knife|OrangeSeer|Orange Seer|Godly|t:3184139504|3184124504|0
 Knife|Ornament1|Ornament|Common|h:331745428|331745428|0
 Knife|Ornament2|Ornament2|Common|h:331745341|331745341|0
 Knife|Ornaments_K_2020|Ornaments|Common|h:6121853160|6121853160|0
+Knife|Ornaments_K_2025|Ornaments|Uncommon|a:132504094164819|132504094164819|0
+Knife|OverseerKnife|Overseer|Legendary|a:198458910|198441413|0
+Knife|Painted_K_2023|Painted|Rare|h:12965311567|12965311567|0
+Knife|Palms_K_2024|Palms|Legendary|a:0|18322137551|0
+Knife|Paper|Paper|Uncommon|h:235366870|235366870|0
 Knife|Passion|Passion|Common|h:363150334|363150334|0
 Knife|Patrick|Patrick|Common|h:383476085|383476085|0
-Knife|Penguin_K_2025|Penguin|Common|t:93320180084418|93320180084418|0
-Knife|Peppermint_K_2025|Peppermint|Common|t:84605926178412|84605926178412|0
+Knife|Pearl_K|Pearl|Godly|a:0|18322621319|0
+Knife|Penguin_K_2025|Penguin|Common|a:93320180084418|93320180084418|0
+Knife|Pepper|Brown|Common|h:473625645|473625645|0
+Knife|Peppermint|Peppermint|Godly|h:6076067750|6085035357|0
+Knife|Peppermint_K_2025|Peppermint|Common|a:84605926178412|84605926178412|0
 Knife|Phantom|Phantom|Common|h:1133332075|1133332075|0
+Knife|Phantom2022|Phantom|Godly|h:11229732037|11229732037|0
+Knife|Phaser_K_2026|Phaser|Rare|a:88433569053641|88433569053641|0
+Knife|Pier_K_2026|Pier|Rare|a:127570773123670|127570773123670|0
 Knife|Pine_K_2019|Pine|Common|h:4534855710|4534855710|0
+Knife|Pixel|Pixel|Godly|h:365347166|473573054|0
+Knife|Plasmablade|Plasmablade|Godly|h:10014680882|10014680882|0
+Knife|Plasmite|Plasmite|Legendary|h:161369368|196750899|0
+Knife|PolarBear_K_2025|Polar Bear|Uncommon|a:120422092957504|120422092957504|0
+Knife|Pool_K_2025|Pool|Uncommon|a:112511843095202|112511843095202|0
+Knife|PopArt_K_2025|Pop Art|Rare|a:123269723073737|123269723073737|0
+Knife|Popsicle_K_2023|Popsicle|Uncommon|t:13944131578|13944131195|0
+Knife|Portal_K_2020|Portal|Rare|h:5866444722|5866444722|0
+Knife|Potion|Potion|Uncommon|h:1133366632|1133366632|0
+Knife|PotionK2018|Potion|Uncommon|h:2513733987|2513733987|0
+Knife|PredatorKnife|Predator|Legendary|h:235372015|235372015|0
 Knife|Present|Present|Common|h:1268699212|1268699212|0
 Knife|Present_K_2023|Present|Common|h:15635553149|15635553149|0
 Knife|Prism|Prism|Common|h:306046703|306046703|0
+Knife|Prismatic|Prismatic|Godly|h:5360359935|5360359935|0
+Knife|Pumpkin_K_2020|Pumpkin|Uncommon|h:5872490600|5872490600|0
+Knife|Pumpking|Pumpking|Godly|h:1133082421|1138143590|0
 Knife|PumpkinPatch|Pumpkin|Common|h:4210931354|4210931354|0
+Knife|PumpkinPatch_K_2025|Pumpkin|Uncommon|a:119626042140839|119626042140839|0
+Knife|PumpkinPie_K_2023|Pumpkin Pie|Uncommon|h:15413117611|15413117611|0
+Knife|PurpleSeer|Purple Seer|Godly|t:3184140119|3184125244|0
+Knife|Rainbow|Rainbow|Rare|h:159747377|196750963|0
+Knife|Rainbow_K|Rainbow|Godly|h:12966184630|12966184630|0
+Knife|RandLuger|Glitch2|Common|h:196751515|196751515|0
+Knife|Raven_K_2026|Raven|Rare|a:118998301681341|118998301681341|0
 Knife|RBKnife|RB Knife|Common|h:5984754897|5984754897|0
-Knife|Reindeer_K_2024|Reindeer|Common|t:109101361674956|109101361674956|0
-Knife|Reindeer_K_2025|Reindeer|Common|t:122078592955794|122078592955794|0
+Knife|RbxScary_K_2023|Ghoulish|Common|h:14967668214|14967668214|0
+Knife|Reaver|Reaver|Rare|h:7791484774|7791484774|0
+Knife|Reaver_Ancient|Reaver|Ancient|h:7791640819|7791640819|0
+Knife|Reaver_Godly|Reaver|Godly|h:7791511648|7791511648|0
+Knife|Reaver_Legendary|Reaver|Legendary|h:7791485669|7791485669|0
+Knife|RedFire|Red Fire|Legendary|h:1269256860|1269256860|0
+Knife|RedHallow|Red Hallow|Unique|h:2511343130|2511343130|0
+Knife|RedIcebreaker|Red Icebreaker|Unique|h:6404129111|6404129111|0
+Knife|RedSeer|Red Seer|Godly|t:3184139367|3184122829|0
+Knife|Reindeer_K_2024|Reindeer|Common|a:109101361674956|109101361674956|0
+Knife|Reindeer_K_2025|Reindeer|Common|a:122078592955794|122078592955794|0
 Knife|Reptile|Reptile|Common|h:162672131|197499641|0
+Knife|Retro_K_2025|Retro|Uncommon|a:85299848190695|85299848190695|0
 Knife|Ribbon_K_2023|Ribbon|Common|h:15635552019|15635552019|0
 Knife|Ribbons_K_2021|Ribbons|Common|h:8304754882|8304754882|0
+Knife|Ripper_K_2020|Ripper|Legendary|h:5866441301|5866441301|0
+Knife|Robot_K_2024|Robot|Rare|a:0|16959778188|0
+Knife|Rose_K_2023|Rose|Uncommon|h:12339325736|12339325736|0
 Knife|Roses|Roses|Common|h:363352002|363352002|0
-Knife|Season1TestKnife|S1 Test Knife|Common|a:191788694|196751515|0
-Knife|Sand_K_2026|Sand|Common|t:138109619662236|138109619662236|0
+Knife|Rune|Rune|Legendary|h:3183607894|3183607894|0
+Knife|Runic_K_2022|Curse|Rare|h:11254123390|11254123390|0
+Knife|Sakura_K|Sakura|Godly|h:12339366064|12339366064|0
+Knife|Sand_K_2026|Sand|Common|a:138109619662236|138109619662236|0
 Knife|Sandy|Sandy|Common|h:365568056|365568056|0
 Knife|Santa|Santa|Common|h:331746096|331746096|0
 Knife|Santa2017|Santa|Common|h:1268703618|1268703618|0
 Knife|Santa_K_2018|Santa|Common|h:2669637780|2669637780|0
+Knife|SantasMagic|Santa\'s Magic|Legendary|h:4535483042|4535483042|0
+Knife|SantasSpirit|Santa\'s Spirit|Legendary|h:6123357775|6123357775|0
+Knife|Saw|Saw|Godly|t:3187397991|235381341|0
+Knife|SawChroma|Saw|Godly|t:3187398132|3187392992|1
 Knife|Scarf_K_2023|Scarf|Common|h:15415482999|15415482999|0
-Knife|Scarytree_K_2026|Scarytree|Common|t:111565010485529|111565010485529|0
+Knife|Scarytree_K_2026|Scarytree|Common|a:111565010485529|111565010485529|0
+Knife|Scratch|Scratch|Legendary|h:531873371|531873371|0
+Knife|ScratchBlue|Scratch|Legendary|h:1133316381|1133316381|0
+Knife|Scythe|Batwing|Ancient|h:375690925|2511791893|0
+Knife|Season1TestKnife|S1 Test Knife|Common|a:191788694|196751515|0
+Knife|SeerChroma|Seer|Godly|t:3184140321|3184125538|1
+Knife|Serpent_K_2026|Serpent|Rare|a:134945464741168|134945464741168|0
 Knife|Shaded|Shaded|Common|h:4659636085|4659636085|0
+Knife|ShadowKnife|Shadow|Classic|a:144070096|474030882|0
+Knife|Sharky_K_2024|Sharky|Rare|a:0|18322179563|0
 Knife|Sidewinder|Sidewinder|Common|h:305503783|305503783|0
+Knife|SilentNight_K_2020|Silent Night|Rare|h:6121851313|6121851313|0
+Knife|SilverCandy|Silver Candy|Unique|h:1520190188|1520190188|0
+Knife|SilverHallow|Silver Hallow|Unique|h:2511341094|2511341094|0
+Knife|SilverIcebreaker|Silver Icebreaker|Unique|h:6404126280|6404126280|0
+Knife|SilverVampiresEdge|Silver Vamp\'s Edge|Unique|h:12253494893|6084840560|0
+Knife|Skelly_K_2026|Skelly|Uncommon|a:138633100901651|138633100901651|0
 Knife|SketchYT|Sketchy|Common|h:546161470|546161470|0
 Knife|Skool|Skool|Common|h:295269977|295269977|0
-Knife|Skulls_K_2026|Skulls|Common|t:81097195353289|81097195353289|0
-Knife|Skyline_K_2025|Skyline|Common|t:75608370390005|75608370390005|0
+Knife|Skull_K_2023|Etched|Common|h:15091321393|15091321393|0
+Knife|Skulls|Skulls|Legendary|h:4210915060|4210915060|0
+Knife|Skulls_K_2021|Skulls|Uncommon|h:7800220325|7800220325|0
+Knife|Skulls_K_2026|Skulls|Common|a:81097195353289|81097195353289|0
+Knife|Skyline_K_2025|Skyline|Common|a:75608370390005|75608370390005|0
 Knife|Slashed_K_2020|Slashed|Common|h:5929317433|5929317433|0
+Knife|Slasher|Slasher|Godly|t:3187398274|315506122|0
+Knife|SlasherChroma|Slasher|Godly|t:3187398385|3187393285|1
 Knife|Slate|Slate|Common|a:198453556|198434520|0
+Knife|Sleigh_K_2024|Sleigh|Rare|a:74917318027165|74917318027165|0
 Knife|SlimeK|Slime|Common|h:2513734227|2513734227|0
 Knife|SlimyK|Slimy|Common|h:4210932676|4210932676|0
-Knife|Snowball_K_2025|Snowball|Common|t:119914093248842|119914093248842|0
+Knife|SlouseClown|Clown|Unique|h:315501118|315501118|0
+Knife|SnakebiteK|Snakebite|Rare|h:4210939388|4210939388|0
+Knife|Snoop|Red|Uncommon|h:473626150|473626150|0
+Knife|Snowball_K_2025|Snowball|Common|a:119914093248842|119914093248842|0
+Knife|SnowDagger|Snow Dagger|Godly|a:95328449981238|95328449981238|0
+Knife|SnowDaggerBronze|Bronze Snow Dagger|Unique|a:134312132943601|134312132943601|0
+Knife|SnowDaggerChroma|Snow Dagger|Godly|t:128749805685925|95328449981238|1
+Knife|SnowDaggerGold|Gold Snow Dagger|Unique|a:70701057041846|70701057041846|0
+Knife|SnowDaggerRed|Red Snow Dagger|Unique|a:87617250559234|87617250559234|0
+Knife|SnowDaggerSilver|Silver Snow Dagger|Unique|a:128427983277729|128427983277729|0
 Knife|Snowfall_K_2023|Snowfall|Common|h:15635568751|15635568751|0
+Knife|Snowflake|Snowflake|Godly|h:1268932977|1268932977|0
+Knife|Snowflake_K_2018|Snowflake|Uncommon|h:2669639913|2669639913|0
+Knife|Snowflake_K_2022|Snowflake|Uncommon|h:11834397133|11834397133|0
 Knife|Snowflakes_K_2019|Snowflakes|Common|h:4534855045|4534855045|0
+Knife|Snowflakes_K_2020|Snowflakes|Rare|h:6123338102|6123338102|0
+Knife|Snowglobe_K_2023|Snowglobe|Rare|h:15635576863|15635576863|0
+Knife|Snowman|Snowman|Uncommon|h:331745799|331745799|0
 Knife|Snowman_K_2018|Snowman|Common|h:2669640152|2669640152|0
+Knife|Snowman_K_2021|Snowman|Uncommon|h:8304753468|8304753468|0
 Knife|Snowman_K_2022|Snowman|Common|h:11834391469|11834391469|0
+Knife|Snowman_K_2024|Snowman|Uncommon|a:85751270338066|85751270338066|0
+Knife|Snowstorm|Snowstorm|Godly|a:70973050894155|70973050894155|0
+Knife|SnowstormChroma|Snowstorm|Godly|t:94202294092932|70973050894155|1
+Knife|Snowy|Snowy|Uncommon|h:332011125|332011125|0
+Knife|Snowy2017|Snowy|Rare|h:1268705947|1268705947|0
+Knife|Soda_K_2025|Soda|Uncommon|a:89899263078420|89899263078420|0
+Knife|Sorry|Corrupt|Unique|h:197879343|197879343|0
+Knife|Space|Space|Rare|h:3183607442|3183607442|0
 Knife|Sparkle1|Sparkle1|Common|h:310709709|310709709|0
 Knife|Sparkle10|Sparkle10|Common|h:310715768|310715768|0
 Knife|Sparkle2|Sparkle2|Common|h:310710191|310710191|0
@@ -2942,48 +3209,520 @@ Knife|Sparkle6|Sparkle6|Common|h:310713648|310713648|0
 Knife|Sparkle7|Sparkle7|Common|h:310714089|310714089|0
 Knife|Sparkle8|Sparkle8|Common|h:310714407|310714407|0
 Knife|Sparkle9|Sparkle9|Common|h:310715104|310715104|0
+Knife|Spearmint_K_2025|Spearmint|Rare|a:98506456649552|98506456649552|0
+Knife|Spectral_K_2021|Spectral|Legendary|h:7800226793|7800226793|0
+Knife|Spectrum|Spectrum|Rare|a:198458862|198441038|0
+Knife|Spider|Spider|Godly|h:315120760|473571549|0
 Knife|Spider_K_2023|Spider|Common|h:15091399982|15091399982|0
+Knife|Splash|Splash|Legendary|h:235371439|235371439|0
 Knife|Splatter|Splatter|Common|h:16964346058|16964346058|0
+Knife|Spring_K_2024|Spring|Rare|a:0|16959775902|0
+Knife|Squire|Squire|Rare|h:315501560|315501560|0
 Knife|Stainless|Stainless|Common|h:235366771|235366771|0
+Knife|Stalker|Stalker|Uncommon|a:198455980|198439107|0
+Knife|Starfish_K_2024|Starfish|Common|a:0|18322176343|0
+Knife|Starry_K_2021|Starry|Rare|h:8304757707|8304757707|0
+Knife|Starry_K_2026|Starry|Uncommon|a:130537925107449|130537925107449|0
+Knife|Stars_K_2023|Stars|Uncommon|h:15635559978|15635559978|0
 Knife|Static|Static|Common|h:365568163|365568163|0
+Knife|Steel_K_2023|Steel|Uncommon|h:15091405483|15091405483|0
 Knife|Stickers_K_2021|Stickers|Common|h:7800229084|7800229084|0
-Knife|XmasStickers_K_2021|Stickers|Common|h:8304755417|8304755417|0
 Knife|Stickers_K_2022|Stickers|Common|h:11254067158|11254067158|0
+Knife|Stickers_K_2024|Stickers|Common|a:0|120248733900674|0
+Knife|Stickers_K_2025|Stickers|Common|a:98868784444742|98868784444742|0
+Knife|Stickers_X_K_2024|Stickers|Common|a:83843575465564|83843575465564|0
+Knife|StickersH_K_2025|Stickers|Common|a:100461386281007|100461386281007|0
+Knife|StickersT2025|Stickers|Common|a:115280072896190|115280072896190|0
+Knife|StickersX25|Stickers|Common|a:115280072896190|115280072896190|0
 Knife|StickersX_K_2022|Stickers|Common|h:11834387858|11834387858|0
-Knife|Summer_Stickers_K_2023|Stickers|Common|t:13944129977|13944129596|0
-Knife|Stickers_X_K_2024|Stickers|Common|t:83843575465564|83843575465564|0
-Knife|Stickers_K_2025|Stickers|Common|t:98868784444742|98868784444742|0
-Knife|StickersH_K_2025|Stickers|Common|t:100461386281007|100461386281007|0
-Knife|StickersT2025|Stickers|Common|t:115280072896190|115280072896190|0
-Knife|StickersX25|Stickers|Common|t:115280072896190|115280072896190|0
-Knife|StickersX_K_2025|Stickers|Common|t:102283625659356|102283625659356|0
+Knife|StickersX_K_2025|Stickers|Common|a:102283625659356|102283625659356|0
 Knife|Stockings_K_2020|Stockings|Common|h:6123335682|6123335682|0
-Knife|Strawberries_K_2026|Strawberries|Common|t:73897192147749|73897192147749|0
-Knife|Striped_K_2025|Striped|Common|t:136747578920542|136747578920542|0
+Knife|Stockings_K_2022|Stockings|Uncommon|h:11834392930|11834392930|0
+Knife|Storm_K_2024|Storm|Rare|a:0|97369825731567|0
+Knife|Strawberries_K_2026|Strawberries|Common|a:73897192147749|73897192147749|0
+Knife|Striped_K_2025|Striped|Common|a:136747578920542|136747578920542|0
 Knife|Sub|Sub|Common|h:546159250|546159250|0
-Knife|BlueCamo_K_2022|Survivor Camo|Common|h:11254146743|11254146743|0
+Knife|Summer_Stickers_K_2023|Stickers|Common|t:13944129977|13944129596|0
+Knife|SunsetKnife|Sunset|Godly|a:103526268515240|103526268515240|0
+Knife|SunsetKnifeChroma|Sunset|Godly|t:118232478609755|103526268515240|1
+Knife|Survivors_K_2022|Makeshift|Rare|h:11254180750|11254180750|0
+Knife|Sweater|Sweater|Uncommon|h:1268704902|1268704902|0
+Knife|Sweater_K_2018|Sweater|Uncommon|h:2669640567|2669640567|0
+Knife|Sweater_K_2025|Sweater|Uncommon|a:102130993592804|102130993592804|0
+Knife|Sweet|Sweet|Godly|a:126937716954396|126937716954396|0
+Knife|Sweet_K_2026|Yummy|Rare|a:113677688954146|113677688954146|0
+Knife|SweetChroma|Sweet|Godly|t:90923771881248|126937716954396|1
 Knife|Sweetheart|Sweetheart|Common|h:363150761|363150761|0
+Knife|Swirl_K_2021|Swirl|Rare|h:8304757110|8304757110|0
+Knife|SwirlyAxe|Swirly Axe|Ancient|h:8304801000|8304801000|0
+Knife|SwirlyAxeBlue|Blue Swirly|Unique|h:9552048857|9552048857|0
+Knife|SwirlyAxeBronze|Bronze Swirly|Unique|h:9552050165|9552050165|0
+Knife|SwirlyAxeGold|Gold Swirly|Unique|h:9552054920|9552054920|0
+Knife|SwirlyAxeSilver|Silver Swirly|Unique|h:9552051805|9552051805|0
+Knife|SwirlyBlade|Swirly Blade|Godly|h:8304805693|8304805693|0
+Knife|Synthwave|Synthwave|Rare|a:84935740002917|84935740002917|0
+Knife|Synthwave_Ancient|Synthwave|Ancient|a:133828016595037|133828016595037|0
+Knife|Synthwave_Blue|Blue Synthwave|Unique|a:0|122762984016505|0
+Knife|Synthwave_Bronze|Bronze Synthwave|Unique|a:0|72230744607038|0
+Knife|Synthwave_Godly|Synthwave|Godly|a:116075729415230|15683175970|0
+Knife|Synthwave_Gold|Gold Synthwave|Unique|a:0|138834911796124|0
+Knife|Synthwave_Legendary|Synthwave|Legendary|a:132040985617451|132040985617451|0
+Knife|Synthwave_Silver|Silver Synthwave|Unique|a:0|103455022994358|0
 Knife|Tailslide|Tailslide|Common|h:305506822|305506822|0
-Knife|molten|TestItem|Common|h:11254158802|11254158802|0
+Knife|TheSeer|Seer|Godly|t:3184139765|198441783|0
+Knife|Tides|Tides|Godly|t:3187398809|473569625|0
+Knife|TidesChroma|Tides|Godly|t:3187398906|3187394934|1
+Knife|Tiger|Tiger|Uncommon|h:3183606579|3183606579|0
+Knife|TimeKnife|Prince|Classic|a:143917700|473575049|0
 Knife|TNL|TNL|Common|h:201542790|201542790|0
-Knife|Tourist_K_2026|Tourist|Common|t:135606903872678|135606903872678|0
+Knife|Tourist_K_2026|Tourist|Common|a:135606903872678|135606903872678|0
+Knife|ToxicK|Toxic|Rare|h:2513734535|2513734535|0
 Knife|Toy_K_2023|Toy|Common|t:13944128440|13944127959|0
+Knife|Traveler_K_2023|Traveler|Legendary|h:15091407901|15091407901|0
+Knife|TravelerAxe|Traveler\'s Axe|Ancient|h:15070870271|15070870271|0
+Knife|TravelerAxeBronze|Bronze Traveler\'s|Unique|h:15695407020|15695407020|0
+Knife|TravelerAxeGold|Gold Traveler\'s|Unique|h:15695408631|15695408631|0
+Knife|TravelerAxeRed|Red Traveler\'s|Unique|h:15695405379|15695405379|0
+Knife|TravelerAxeSilver|Silver Traveler\'s|Unique|h:15695407742|15695407742|0
+Knife|Treats_K_2025|Treats|Uncommon|a:115298865715727|115298865715727|0
+Knife|Tree|Tree|Legendary|h:331745577|331745577|0
+Knife|Tree2017|Tree|Uncommon|h:1268704124|1268704124|0
+Knife|Tree_K_2021|Tree|Uncommon|h:8304756423|8304756423|0
+Knife|Tree_K_2022|Tree|Rare|h:11834400185|11834400185|0
+Knife|Tree_K_2023|Tree|Rare|h:15635563249|15635563249|0
+Knife|TreeKnife2023|Evergreen|Godly|t:15694357137|15667157715|0
+Knife|TreeKnife2023Chroma|Evergreen|Godly|t:15694192241|15694110573|1
 Knife|Trees_K_2020|Trees|Common|h:6123336879|6123336879|0
+Knife|Tropical_K_2025|Tropical|Rare|a:111291962899457|111291962899457|0
 Knife|Tulip|Tulip|Common|h:387874661|387874661|0
-Knife|UFOs_K_2025|UFOs|Common|t:97641024072972|97641024072972|0
+Knife|Turkey2023|Turkey|Godly|t:15413162319|15413149176|0
+Knife|Turtle_K_2024|Turtle|Uncommon|a:0|18322166908|0
+Knife|Turtles_K_2026|Turtles|Uncommon|a:77271917200992|77271917200992|0
+Knife|UFOKnife|Alienbeam|Godly|a:77607127867154|77607127867154|0
+Knife|UFOKnifeChroma|Alienbeam|Godly|a:104256106059730|77607127867154|1
+Knife|UFOs_K_2025|UFOs|Common|a:97641024072972|97641024072972|0
 Knife|Valentine|Valentine|Common|a:363362726|363150149|0
+Knife|Vampire|Vampire|Uncommon|h:531873248|531873248|0
+Knife|Vampire_K_2022|Vampire|Legendary|h:11254125546|11254125546|0
+Knife|VampireAxe|Vampire\'s Axe|Ancient|a:0|130837676383567|0
+Knife|VampireAxe_Bronze|Vampire\'s Axe|Unique|a:0|130837676383567|0
+Knife|VampireAxe_Gold|Vampire\'s Axe|Unique|a:0|130837676383567|0
+Knife|VampireAxe_Purple|Vampire\'s Axe|Unique|a:0|130837676383567|0
+Knife|VampireAxe_Silver|Vampire\'s Axe|Unique|a:0|130837676383567|0
+Knife|VampireK2018|Vampire|Rare|h:2513734708|2513734708|0
+Knife|VampiresEdge|Vampire\'s Edge|Godly|h:5873256998|5873256998|0
 Knife|Vines_K_2023|Vines|Common|h:15091325210|15091325210|0
-Knife|Eyes_K_2020|Watcher|Common|h:5866438542|5866438542|0
+Knife|Virtual|Virtual|Godly|h:386276987|386276987|0
+Knife|VoidRbx|Void|Uncommon|h:11548082732|11548082732|0
+Knife|Vortex|Vortex|Rare|h:235371508|235371508|0
+Knife|Wanwood|Wanwood|Uncommon|a:192132094|196751441|0
+Knife|Watcher_K_2021|Watcher|Rare|h:7800227475|7800227475|0
+Knife|Waves_K|Waves|Godly|t:13933066522|13945892398|0
+Knife|Waves_K_2024|Waves|Rare|a:0|18322178053|0
+Knife|Wavy_K_2024|Wavy|Common|a:0|16959755393|0
+Knife|Web|Web|Legendary|h:315104004|315104004|0
 Knife|WebbedK|Webbed|Common|h:4210949599|4210949599|0
+Knife|Webs|Webs|Uncommon|h:1133325465|1133325465|0
 Knife|Whiteout|Whiteout|Common|a:191788694|196751515|0
+Knife|WintersEdge|Winter\'s Edge|Godly|h:1268708987|1268708987|0
 Knife|Witch|Witch|Common|h:531873553|531873553|0
+Knife|Witch_K_2022|Witchbrew|Uncommon|h:11254115609|11254115609|0
+Knife|WitchBrew_K_2024|Witch\'s Brew|Uncommon|a:0|108331177567412|0
+Knife|Witched|Witched|Legendary|h:4210938270|4210938270|0
+Knife|Wolf|Wolf|Uncommon|h:531873487|531873487|0
 Knife|Wood_K_2023|Wood|Common|h:15091401811|15091401811|0
+Knife|Wraith_K_2022|Wraith|Rare|h:11254118399|11254118399|0
+Knife|WraithKnife|Spirit|Godly|a:0|107190526940939|0
+Knife|Wrapped|Wrapped|Uncommon|h:331745500|331745500|0
 Knife|Wrapped_K_2018|Wrapped|Common|h:2669640357|2669640357|0
 Knife|Wrapped_K_2022|Wrapped|Common|h:11834403282|11834403282|0
+Knife|Wrapped_K_2024|Wrapped|Uncommon|a:72638846676083|72638846676083|0
+Knife|Wreaths_K_2024|Wreaths|Uncommon|a:78432760615312|78432760615312|0
 Knife|Xbox|Xbox|Common|h:439325100|439325100|0
-Knife|Kool|Yellow|Common|h:473625906|473625906|0
+Knife|Xeno_K_2025|Xeno|Rare|a:80492487454400|80492487454400|0
+Knife|XenoKnife|Xenoknife|Godly|a:115021756767182|100576599313371|0
+Knife|Xmas|Xmas|Godly|h:332077449|473572568|0
+Knife|XmasStickers_K_2021|Stickers|Common|h:8304755417|8304755417|0
+Knife|YellowSeer|Yellow Seer|Godly|t:3184139648|3184124768|0
 Knife|Zombie|Zombie|Common|h:1133331875|1133331885|0
-Knife|GreenCamo_K_2022|Zombie Camo|Common|h:11254145154|11254145154|0
+Knife|Zombie_K_2021|Zombie|Uncommon|h:7800222975|7800222975|0
+Knife|Zombie_K_2023|Zombie|Uncommon|h:15091339932|15091339932|0
+Knife|ZombieBat|Bat|Godly|h:11229814357|11229814357|0
+Knife|ZombieK2018|Zombie|Uncommon|h:2513734908|2513734908|0
+Knife|Zombified_K_2022|Zombified|Rare|h:11254182560|11254182560|0
+Knife|ZombifiedK|Zombified|Uncommon|h:4210928053|4210928053|0
+Gun|Ace|Ace|Rare|h:238546577|238546577|0
+Gun|AduriteGun|Adurite|Uncommon|h:175668921|196752289|0
+Gun|Aid|Juice|Common|h:203807397|203807397|0
+Gun|Aliens_G_2021|Aliens|Common|h:7800250906|7800250906|0
+Gun|AmericaGun|America|Classic|a:164676043|196751752|0
+Gun|Amerilaser|Amerilaser|Godly|h:446050753|446050753|0
+Gun|Apoc_G_2022|Apocalypse|Common|h:11255501940|11255501940|0
+Gun|Aquarium_G_2025|Aquarium|Legendary|a:129460052425837|129460052425837|0
+Gun|Arctic_G_2022|Arctic|Legendary|h:11834443783|11834443783|0
+Gun|Asteroid|Asteroid|Common|h:476599365|476599365|0
+Gun|Aurora_G_2019|Aurora|Rare|h:4534875165|4534875165|0
+Gun|Aurora_G_2021|Aurora|Legendary|h:8304766165|8304766165|0
+Gun|AuroraGun|Borealis|Godly|a:108635848059846|108635848059846|0
+Gun|Bacon|Bacon|Rare|h:238546467|238546467|0
+Gun|Bats_G_2024|Bats|Common|a:0|71258273720666|0
+Gun|BatsG|Bats|Common|h:2513741174|2513741174|0
+Gun|Bauble|Bauble|Godly|a:84481559639371|84481559639371|0
+Gun|BaubleChroma|Bauble|Godly|a:137938731902685|84481559639371|1
+Gun|BigKill|Big Kill|Common|h:162669041|196752330|0
+Gun|Biogun|Biogun|Uncommon|h:4659627458|4659627458|0
+Gun|Bit|Bit|Common|h:238549030|238549030|0
+Gun|Blaster|Blaster|Godly|h:386277381|386277381|0
+Gun|Bleed|Rupture|Legendary|h:315100702|315100702|0
+Gun|Blizzard|Blizzard|Godly|a:88928894807422|88928894807422|0
+Gun|BlizzardChroma|Blizzard|Godly|t:139495852635932|88928894807422|1
+Gun|Blossom_G|Blossom|Godly|h:12339377105|12339377105|0
+Gun|BlueHarvester|Blue Harvester|Unique|h:8194219645|8194219645|0
+Gun|BluesteelGun|Bluesteel|Uncommon|h:162668203|196752379|0
+Gun|BlueSugar|Blue Sugar|Unique|t:3215355152|3215262120|0
+Gun|Bombs_G_2026|Bombs|Common|a:87044885626913|87044885626913|0
+Gun|Bones2019|Bones|Uncommon|h:4210926347|4210926347|0
+Gun|Brains_G_2022|Brains|Uncommon|h:11284145298|11284145298|0
+Gun|Bramble_G_2026|Bramble|Common|a:100301080549948|100301080549948|0
+Gun|BronzeHarvester|Bronze Harvester|Unique|h:8194221072|8194221072|0
+Gun|BronzeIceblaster|Bronze Iceblaster|Unique|h:6404167442|6404167442|0
+Gun|BronzeSugar|Bronze Sugar|Unique|t:3215355397|3215261913|0
+Gun|Butterflies_G_2025|Butterflies|Rare|a:135662872427976|135662872427976|0
+Gun|Camo|Camo|Uncommon|h:160024789|196752456|0
+Gun|Candied_G_2022|Candied|Common|h:11834435627|11834435627|0
+Gun|Candleflame_G_2024|Candleflame|Rare|a:0|90595111293037|0
+Gun|CandyCorn_G_2020|Candy Corn|Common|h:5866454590|5866454590|0
+Gun|CandyCorn_G_2022|Candy Corn|Common|h:11255558166|11255558166|0
+Gun|CandyCorn_G_2024|Candy Corn|Common|a:0|117473869340749|0
+Gun|CandyCorn_G_2025|Candy Corn|Common|a:129781304866793|129781304866793|0
+Gun|CandyCorn_G_2026|CandyCorn|Common|a:129860191945341|129860191945341|0
+Gun|CandySwirl_G_2019|Candy Swirl|Rare|h:4534874602|4534874602|0
+Gun|Cane_G_2018|Cane|Rare|h:2669785546|2669785546|0
+Gun|Cane_G_2021|Cane|Common|h:8304768700|8304768700|0
+Gun|CaneGun|Cane|Rare|h:332497187|332497187|0
+Gun|Canes_G_2023|Canes|Uncommon|h:15635558982|15635558982|0
+Gun|Carrot_G_2024|Carrot|Uncommon|a:0|16960082652|0
+Gun|Carved_G_2020|Carved|Common|h:5866457985|5866457985|0
+Gun|Cat_G_2021|Cat|Common|h:7800253444|7800253444|0
+Gun|Catseye_G_2026|Catseye|Rare|a:76987905535653|76987905535653|0
+Gun|Caution|Caution|Uncommon|h:238546422|238546422|0
+Gun|Cavern_G_2019|Cavern|Legendary|h:4534875511|4534875511|0
+Gun|Cheddar|Cheddar|Uncommon|h:203808317|203808317|0
+Gun|Cherries_G_2026|Cherries|Common|a:96164363513384|96164363513384|0
+Gun|ChromaDarkbringer|Darkbringer|Godly|a:4751507011|4751501078|1
+Gun|ChromaLightbringer|Lightbringer|Godly|a:4751507078|4751500761|1
+Gun|Chromatic_G_2023|Chromatic|Legendary|h:12965339774|12965339774|0
+Gun|Clown_G|Clown|Common|h:4659627976|4659627976|0
+Gun|Clown_G_2024|Clown|Uncommon|a:0|71982363966070|0
+Gun|Clownfish_G_2024|Clownfish|Common|a:0|18322197952|0
+Gun|Coal_G_2018|Coal|Common|h:2669784920|2669784920|0
+Gun|Coal_G_2021|Coal|Common|h:8304769409|8304769409|0
+Gun|Coal_G_2022|Coal|Common|h:11834434264|11834434264|0
+Gun|Cola|Soda|Uncommon|h:238546400|238546400|0
+Gun|Cold|Cold|Common|h:161309889|196752499|0
+Gun|Constellation|Constellation|Godly|a:114197436469014|114197436469014|0
+Gun|Constellation_Bronze|Bronze Constellation|Unique|a:112811587103866|112811587103866|0
+Gun|Constellation_G_2024|Nightsky|Legendary|a:94311965719769|94311965719769|0
+Gun|Constellation_Gold|Gold Constellation|Unique|a:132975248521820|132975248521820|0
+Gun|Constellation_Red|Red Constellation|Unique|a:85766514163212|85766514163212|0
+Gun|Constellation_Silver|Silver Constellation|Unique|a:100747436297625|100747436297625|0
+Gun|ConstellationChroma|Constellation|Godly|a:98517109155878|114197436469014|1
+Gun|Cookie_G_2021|Cookie|Uncommon|h:8304771148|8304771148|0
+Gun|Cracks_G_2021|Cracks|Common|h:7800254737|7800254737|0
+Gun|Cursed_G_2024|Cursed|Legendary|a:0|122855768693454|0
+Gun|Dark_G_2023|Darkgun|Rare|h:15091406343|15091406343|0
+Gun|Darkbringer|Darkbringer|Godly|a:4751387674|4749071819|0
+Gun|Darkness_G_2022|Darkness|Common|h:11255507374|11255507374|0
+Gun|Darkshot|Darkshot|Godly|h:15080280688|15080280688|0
+Gun|Dartbringer|Dartbringer|Unique|h:8626617523|8626617523|0
+Gun|DefaultGun|Default Gun|Common|a:197518111|196751820|0
+Gun|Disint|Laser|Classic|a:54798135|196751943|0
+Gun|Drool_G_2026|Drool|Uncommon|a:127882805300276|127882805300276|0
+Gun|Duckies_G_2026|Duckies|Common|a:124567820488562|124567820488562|0
+Gun|ElderwoodGun|Elderwood Revolver|Godly|h:4468571736|4211142894|0
+Gun|ElderwoodGunBlue|Blue Elderwood|Unique|h:4468574885|4468574885|0
+Gun|ElderwoodGunBronze|Bronze Elderwood|Unique|h:4468585407|4468585407|0
+Gun|ElderwoodGunGold|Gold Elderwood|Unique|h:4468584345|4468584345|0
+Gun|ElderwoodGunSilver|Silver Elderwood|Unique|h:4468583758|4468583758|0
+Gun|Elf_G_2023|Elf|Common|h:15635569893|15635569893|0
+Gun|ElfGun|Elf|Common|h:332767999|332767999|0
+Gun|Emberbow|Emberbow|Ancient|a:109700223945658|109700223945658|0
+Gun|EmberbowBlue|Blue Emberbow|Unique|a:125978007268096|125978007268096|0
+Gun|EmberbowBronze|Bronze Emberbow|Unique|a:139484096143931|139484096143931|0
+Gun|EmberbowChroma|Emberbow|Ancient|t:116169547934994|109700223945658|1
+Gun|EmberbowGold|Gold Emberbow|Unique|a:71825759088413|71825759088413|0
+Gun|EmberbowSilver|Silver Emberbow|Unique|a:140351131077947|140351131077947|0
+Gun|Embergun_G_2026|Embergun|Legendary|a:112181366049612|112181366049612|0
+Gun|Emptybringer|???|Godly|a:4751388150|4749071819|0
+Gun|EmptybringerChroma|???|Godly|a:4751388150|4749071819|1
+Gun|Energized_G_2025|Energized|Legendary|a:114403390530326|114403390530326|0
+Gun|Engraved|Engraved|Common|h:203807690|203807690|0
+Gun|Eyes_G_2020|Watcher|Common|h:5866459380|5866459380|0
+Gun|Eyes_G_2025|Eyes|Uncommon|a:90751163516480|90751163516480|0
+Gun|Fall_G_2025|Fall|Common|a:78153346812503|78153346812503|0
+Gun|FallCamo_G_2021|Fall Camo|Uncommon|h:7800257544|7800257544|0
+Gun|Fallout|Fallout|Common|h:175668592|196752601|0
+Gun|Floatie_G_2024|Floatie|Uncommon|a:0|18322194067|0
+Gun|Flora|Flora|Godly|t:139276091458016|138204709945147|0
+Gun|Floral_G_2024|Floral|Rare|a:0|18323751219|0
+Gun|Floral_G_2026|Floral|Uncommon|a:107508982214346|107508982214346|0
+Gun|FlowerwoodGun|Flowerwood Gun|Godly|a:0|16963894455|0
+Gun|Forest_G_2024|Forest|Uncommon|a:78199422065424|78199422065424|0
+Gun|Fragile_G_2023|Fragile|Common|h:12965349193|12965349193|0
+Gun|Frosted_G_2019|Frosted|Common|h:4534866678|4534866678|0
+Gun|Frostfade_G_2023|Frostfade|Legendary|h:15635577623|15635577623|0
+Gun|Frostflame_G_2024|Frostflame|Rare|a:114781759936576|114781759936576|0
+Gun|Frozen_G_2019|Frozen|Uncommon|h:4534873956|4534873956|0
+Gun|Frozen_G_2022|Frozen|Common|h:11834445016|11834445016|0
+Gun|Frozen_G_2023|Frozen|Common|h:15635571468|15635571468|0
+Gun|Frozen_G_2025|Frozen|Legendary|a:90622014285727|90622014285727|0
+Gun|Galactic|Galactic|Rare|h:173913533|196752683|0
+Gun|Ghastly_G_2023|Ghastly|Rare|h:15091342564|15091342564|0
+Gun|Ghost_G_2026|Ghost|Uncommon|a:120512330305244|120512330305244|0
+Gun|Ghostfire_G_2022|Ghostfire|Rare|h:11284140034|11284140034|0
+Gun|GhostG2018|Ghost|Legendary|h:2513741407|2513741407|0
+Gun|Ghosts_G_2020|Ghosts|Rare|h:5866465099|5866465099|0
+Gun|Ghosts_G_2021|Wraiths|Uncommon|h:7800251557|7800251557|0
+Gun|Gift_G_2020|Wrap|Uncommon|h:6121867603|6121867603|0
+Gun|Giftbag_G_2020|Gift Bag|Common|h:6121864813|6121864813|0
+Gun|Gifts_G_2019|Gifts|Common|h:4534867381|4534867381|0
+Gun|Ginger_G_2018|Ginger|Legendary|h:2669785821|2669785821|0
+Gun|Gingerbread_G_2019|Gingerbread|Uncommon|h:4534872116|4534872116|0
+Gun|Gingerbread_G_2020|Gingerbread|Uncommon|h:6121860619|6121860619|0
+Gun|Gingerbread_G_2021|Gingerbread|Uncommon|h:8304772140|8304772140|0
+Gun|Gingerbread_G_2022|Gingerbread|Rare|h:11834442414|11834442414|0
+Gun|Gingerbread_G_2025|Gingerbread|Uncommon|a:74908113882525|74908113882525|0
+Gun|Gingercookie_G_2025|Gingercookie|Rare|a:99160839686845|99160839686845|0
+Gun|GingerGun|Ginger|Rare|h:332497038|332497038|0
+Gun|GingerLuger|Ginger Luger|Godly|h:2674983099|2674983099|0
+Gun|Gingermint_G|Gingermint|Godly|h:11872179646|11872179646|0
+Gun|Gingerscope|Gingerscope|Ancient|h:15666596216|15666469505|0
+Gun|Gingerscope_Blue|Blue Gingerscope|Unique|a:0|16964462231|0
+Gun|Gingerscope_Bronze|Bronze Gingerscope|Unique|a:0|16964465320|0
+Gun|Gingerscope_Gold|Gold Gingerscope|Unique|a:0|16964471890|0
+Gun|Gingerscope_Silver|Silver Gingerscope|Unique|a:0|16964468980|0
+Gun|Glow_G_2026|Glow|Uncommon|a:103256722738134|103256722738134|0
+Gun|GoldenGun|Golden|Classic|a:147835357|196751989|0
+Gun|GoldHarvester|Gold Harvester|Unique|h:8194222523|8194222523|0
+Gun|GoldIceblaster|Gold Iceblaster|Unique|h:6404165933|6404165933|0
+Gun|GoldSugar|Gold Sugar|Unique|t:3215355797|3215260149|0
+Gun|Gothic_G_2021|Gothic|Uncommon|h:7800253970|7800253970|0
+Gun|GraveG|Grave|Common|h:2513731746|2513731746|0
+Gun|GreenLuger|Green Luger|Godly|h:332044679|332044679|0
+Gun|Gun1|Cowboy|Classic|a:144290769|196752052|0
+Gun|Hacker|Hacker|Rare|h:203819271|203819271|0
+Gun|Hallowgun|Hallowgun|Godly|h:5877089721|5878721461|0
+Gun|Harvester|Harvester|Ancient|h:7800847534|7800847534|0
+Gun|HauntedG|Haunted|Common|h:2513741901|2513741901|0
+Gun|Hazard_G_2022|Hazard|Uncommon|h:11255505449|11255505449|0
+Gun|Heartbreak_G_2026|Heartbreak|Rare|a:79235438948261|79235438948261|0
+Gun|HL2|HL2|Common|h:238546100|238546100|0
+Gun|Holly_G_2018|Holly|Uncommon|h:2669786261|2669786261|0
+Gun|Hologram_G_2025|Hologram|Rare|a:108751717527377|108751717527377|0
+Gun|Icebeam|Icebeam|Godly|h:8305000161|8311005531|0
+Gun|Iceblaster|Iceblaster|Godly|h:6121579464|6125814417|0
+Gun|IceCamo_G_2021|Ice Camo|Rare|h:8304767724|8304767724|0
+Gun|Icedriller_G_2020|Icedriller|Legendary|h:6121866490|6121866490|0
+Gun|Icepiercer|Icepiercer|Ancient|h:11874071041|11874071041|0
+Gun|IcepiercerBronze|Bronze Icepiercer|Unique|h:12226920195|12226920195|0
+Gun|IcepiercerGold|Gold Icepiercer|Unique|h:12226688172|12226688172|0
+Gun|IcepiercerRed|Red Icepiercer|Unique|h:12227133450|12227133450|0
+Gun|IcepiercerSilver|Silver Icepiercer|Unique|h:12226843957|12226843957|0
+Gun|Icicles_G_2018|Icicles|Rare|h:2669786044|2669786044|0
+Gun|Igloo_G_2024|Igloo|Common|a:95517099886712|95517099886712|0
+Gun|Imbued|Imbued|Rare|h:162668312|196752718|0
+Gun|Immortal|Immortal|Godly|a:112675577042738|112675577042738|0
+Gun|ImmortalChroma|Immortal|Godly|t:134963780553700|112675577042738|1
+Gun|Infected_G_2022|Infected|Common|h:11255502768|11255502768|0
+Gun|Infiltrator|Infiltrator|Common|h:203806022|203806022|0
+Gun|iRevolver|iRevolver|Rare|h:203809168|203809168|0
+Gun|Iron|Iron|Common|h:160201541|196752812|0
+Gun|Jinglegun|Jinglegun|Godly|h:6121678262|6125742758|0
+Gun|Laser|Laser|Godly|t:3187422496|238546983|0
+Gun|LaserChroma|Laser|Godly|t:3187422628|3187395952|1
+Gun|Latte_G_2023|Latte|Legendary|h:15413116029|15413116029|0
+Gun|Lava_G_2025|Lava|Uncommon|a:90170220549489|90170220549489|0
+Gun|Leaves_G_2024|Leaves|Uncommon|a:0|129970927613267|0
+Gun|Lightbringer|Lightbringer|Godly|a:4751387063|4749070432|0
+Gun|Lights_G_2019|Lights|Uncommon|h:4534872673|4534872673|0
+Gun|Lights_G_2025|Lights|Common|a:104258636970738|104258636970738|0
+Gun|LoveGun|Love|Uncommon|h:203867650|203867650|0
+Gun|Luger|Luger|Godly|t:3187399148|198042673|0
+Gun|Lugercane|Lugercane|Godly|h:4535482609|4535482609|0
+Gun|LugerChroma|Luger|Godly|t:3187399258|3187395551|1
+Gun|Magma_G_2021|Magma|Rare|h:7800252572|7800252572|0
+Gun|Makeshift|Makeshift|Godly|h:11229837140|11229837140|0
+Gun|Marina|Marina|Uncommon|h:203808190|203808190|0
+Gun|Meadow_G_2025|Meadow|Uncommon|a:107321881182350|107321881182350|0
+Gun|Melon_G_2023|Melon|Uncommon|t:13944154336|13944153861|0
+Gun|Minty|Minty|Godly|h:4528291487|4535408229|0
+Gun|MintyBlue|Blue Minty|Unique|h:4753347062|4753347062|0
+Gun|MintyBronze|Bronze Minty|Unique|h:4753348263|4753348263|0
+Gun|MintyGold|Gold Minty|Unique|h:4753347636|4753347636|0
+Gun|MintySilver|Silver Minty|Unique|h:4753346087|4753346087|0
+Gun|Mistletoe_G_2022|Mistletoe|Uncommon|h:11834438982|11834438982|0
+Gun|Molten|Molten|Rare|h:203869308|203869308|0
+Gun|Monster|Monster|Rare|h:4210941474|4210941474|0
+Gun|Moonlight_G_2022|Moonlight|Uncommon|h:11284143055|11284143055|0
+Gun|Mummy|Mummy|Rare|h:315155591|315155591|0
+Gun|Mummy_G_2020|Mummy|Uncommon|h:5866463755|5866463755|0
+Gun|MummyG2018|Mummy|Uncommon|h:2513741663|2513741663|0
+Gun|Neon_G_2023|Neon|Rare|h:15635560825|15635560825|0
+Gun|Neon_G_2025|Neon|Rare|a:134429631587448|134429631587448|0
+Gun|News|News|Common|h:238546032|238546032|0
+Gun|Night|Night|Uncommon|h:159971385|197829003|0
+Gun|Nightfire|Nightfire|Rare|h:4659626966|4659626966|0
+Gun|Nuke_G_2023|Nuke|Rare|h:12965335931|12965335931|0
+Gun|Nutcracker|Nutcracker|Uncommon|h:332497657|332497657|0
+Gun|Ocean_G|Ocean|Godly|t:13933165014|13945898892|0
+Gun|Ornament1Gun|Ornament1|Common|h:332497144|332497144|0
+Gun|Ornament2Gun|Ornament2|Common|h:332497550|332497550|0
+Gun|Ornaments_G_2020|Ornaments|Common|h:6121863515|6121863515|0
+Gun|Overseer|Overseer|Legendary|h:175668680|197830043|0
+Gun|Painted_G_2023|Painted|Uncommon|h:12965344675|12965344675|0
+Gun|Palms_G_2024|Palms|Legendary|a:0|18322192817|0
+Gun|Paws_G_2026|Paws|Uncommon|a:120089556380493|120089556380493|0
+Gun|Pea|Pea|Common|h:238545971|238545971|0
+Gun|Pearl_G|Pearlshine|Godly|a:0|18322646152|0
+Gun|Peppermint_G_2025|Peppermint|Common|a:73148873488539|73148873488539|0
+Gun|Phaser|Phaser|Classic|a:144325423|196752144|0
+Gun|Pine_G_2019|Pine|Common|h:4534871260|4534871260|0
+Gun|Pirate|Pirate|Uncommon|h:3183639867|3183639867|0
+Gun|Plaid_G_2026|Plaid|Common|a:121681210724670|121681210724670|0
+Gun|Plasmabeam|Plasmabeam|Godly|h:10014717343|10014717343|0
+Gun|PopArt_G_2025|Pop Art|Rare|a:90526048501163|90526048501163|0
+Gun|Popsicle_G_2024|Popsicle|Uncommon|a:0|18322191060|0
+Gun|Portal_G_2020|Portal|Uncommon|h:5866461926|5866461926|0
+Gun|PotionG2018|Potion|Uncommon|h:2513742133|2513742133|0
+Gun|Predator|Predator|Legendary|h:203810176|203810176|0
+Gun|Prince_G_2026|Prince|Rare|a:87296563281923|87296563281923|0
+Gun|Pumpkin_G_2023|Pumpkin|Common|h:15091327743|15091327743|0
+Gun|PumpkinPatch_G_2025|Pumpkin Patch|Uncommon|a:117088166092009|117088166092009|0
+Gun|Rainbow_G|Rainbow Gun|Godly|h:12966354606|12966354606|0
+Gun|RainbowGun|Rainbow|Rare|h:3183640145|3183640145|0
+Gun|Raygun|Raygun|Godly|a:139431943195380|139431943195380|0
+Gun|RaygunBronze|Bronze Raygun|Unique|a:138881346504998|138881346504998|0
+Gun|RaygunChroma|Raygun|Godly|a:83259634072260|139431943195380|1
+Gun|RaygunGold|Gold Raygun|Unique|a:76250851065456|76250851065456|0
+Gun|RaygunRed|Red Raygun|Unique|a:132354489228618|132354489228618|0
+Gun|RaygunSilver|Silver Raygun|Unique|a:71511736314707|71511736314707|0
+Gun|RedIceblaster|Red Iceblaster|Unique|h:6404168049|6404168049|0
+Gun|RedLuger|Red Luger|Godly|h:332044583|332044583|0
+Gun|RIP|RIP|Common|h:4210947993|4210947993|0
+Gun|Ripper_G_2020|Ripper|Legendary|h:5866460591|5866460591|0
+Gun|Ritual_G_2024|Ritual|Rare|a:0|122021199074749|0
+Gun|Sands|Sands|Godly|a:119213058412452|119213058412452|0
+Gun|SandsChroma|Sands|Godly|t:87010945460323|119213058412452|1
+Gun|Sandy_G_2024|Sandy|Common|a:0|18323752709|0
+Gun|Santa_G_2018|Elf|Common|h:2669785184|2669785184|0
+Gun|Santa_G_2023|Santa|Common|h:15635550625|15635550625|0
+Gun|SantaGun|Santa|Common|h:332496861|332496861|0
+Gun|Shadow_G_2026|Shadow|Legendary|a:131289807674112|131289807674112|0
+Gun|Shark|Shark|Godly|t:3187421705|203858533|0
+Gun|SharkChroma|Shark|Godly|t:3187421856|3187395738|1
+Gun|SharkSeeker|SharkSeeker|Unique|h:6967771328|6967771328|0
+Gun|SilentNight_G_2020|Silent Night|Rare|h:6121862034|6121862034|0
+Gun|SilverHarvester|Silver Harvester|Unique|h:8194217388|8194217388|0
+Gun|SilverIceblaster|Silver Iceblaster|Unique|h:6404166698|6404166698|0
+Gun|SilverSugar|Silver Sugar|Unique|t:3215355602|3215261680|0
+Gun|Sketch|Sketch|Uncommon|h:203808108|203808108|0
+Gun|SlimeG|Slime|Common|h:2513742319|2513742319|0
+Gun|SlouseClownGun|Clown|Unique|h:4659627976|4659627976|0
+Gun|SnakebiteG|Snakebite|Rare|h:4210925026|4210925026|0
+Gun|Snowball_G_2025|Snowball|Common|a:104416405402940|104416405402940|0
+Gun|Snowcannon|Snowcannon|Godly|a:129186939023729|129186939023729|0
+Gun|SnowcannonBronze|Bronze Snowcannon|Unique|a:84743767811732|84743767811732|0
+Gun|SnowcannonChroma|Snowcannon|Godly|t:110767110638211|129186939023729|1
+Gun|SnowcannonGold|Gold Snowcannon|Unique|a:115609046800090|115609046800090|0
+Gun|SnowcannonRed|Red Snowcannon|Unique|a:110812086479763|110812086479763|0
+Gun|SnowcannonSilver|Silver Snowcannon|Unique|a:83838802472095|83838802472095|0
+Gun|Snowflake_G_2018|Snowflake|Uncommon|h:2669786515|2669786515|0
+Gun|Snowflake_G_2022|Snowflake|Uncommon|h:11834437796|11834437796|0
+Gun|Snowflake_G_2023|Snowflake|Rare|h:15635575718|15635575718|0
+Gun|Snowflakes_G_2019|Snowflakes|Common|h:4534866065|4534866065|0
+Gun|Snowman_G_2018|Snowman|Common|h:2669786846|2669786846|0
+Gun|Snowman_G_2021|Snowman|Uncommon|h:8304766932|8304766932|0
+Gun|Snowman_G_2022|Snowman|Common|h:11834436620|11834436620|0
+Gun|Snowman_G_2023|Snowman|Uncommon|h:15635572427|15635572427|0
+Gun|SnowmanGun|Snowman|Uncommon|h:332497603|332497603|0
+Gun|Soda_G_2025|Soda|Uncommon|a:132525981806780|132525981806780|0
+Gun|Sparkle|Sparkle|Legendary|h:203869110|203869110|0
+Gun|Spearmint_G_2025|Spearmint|Rare|a:81352860339620|81352860339620|0
+Gun|Spectral_G_2021|Spectral|Legendary|h:7800255531|7800255531|0
+Gun|Spectre2022|Spectre|Godly|h:11229779932|11229779932|0
+Gun|Spitfire|Spitfire|Rare|h:159971321|197829561|0
+Gun|Splash_G|Splash|Legendary|h:4659626370|4659626370|0
+Gun|Splat|Splat|Common|h:3183639522|3183639522|0
+Gun|Star|Star|Common|h:203807904|203807904|0
+Gun|Starfish_G_2024|Starfish|Common|a:0|18322189584|0
+Gun|Starry_G_2020|Starry|Common|h:5930731295|5930731295|0
+Gun|Starry_G_2021|Starry|Rare|h:8304772774|8304772774|0
+Gun|Stars_G_2023|Stars|Uncommon|h:15635574031|15635574031|0
+Gun|Steel_G_2023|Steel|Uncommon|h:15091341552|15091341552|0
+Gun|Stickers_G_2021|Stickers|Common|h:7800257010|7800257010|0
+Gun|Stickers_G_2024|Stickers|Common|a:0|108122054293502|0
+Gun|Stickers_G_2025|Stickers|Common|a:75123474631661|75123474631661|0
+Gun|Stickers_X_G_2024|Stickers|Common|a:91224254479440|91224254479440|0
+Gun|StickersX_G_2022|Stickers|Common|h:11834432971|11834432971|0
+Gun|StickersX_G_2025|Stickers|Common|a:127489830827583|127489830827583|0
+Gun|Stockings_G_2022|Stockings|Uncommon|h:11834440319|11834440319|0
+Gun|Stockings_G_2024|Stockings|Common|a:76288270695961|76288270695961|0
+Gun|Strawberries_G_2026|Strawberries|Common|a:128646835922561|128646835922561|0
+Gun|Striped_G_2025|Striped|Common|a:118530164125152|118530164125152|0
+Gun|Sugar|Sugar|Godly|t:3215356000|332848695|0
+Gun|Summer_Stickers_G_2023|Stickers|Common|t:13944151909|13944151514|0
+Gun|Sunny_G_2025|Sunny|Rare|a:93906279038399|93906279038399|0
+Gun|Sunset_G_2023|Sun|Rare|t:13944156090|13944155639|0
+Gun|Sunset_G_2026|Sunset|Rare|a:120907601916735|120907601916735|0
+Gun|SunsetGun|Sunrise|Godly|a:129480661108374|129480661108374|0
+Gun|SunsetGunChroma|Sunrise|Godly|a:124766755976937|129480661108374|1
+Gun|Sweater_G_2018|Sweater|Uncommon|h:2669787088|2669787088|0
+Gun|Sweater_G_2025|Sweater|Uncommon|a:118557229750245|118557229750245|0
+Gun|SwirlyGun|Swirly Gun|Godly|h:8305002569|8305264097|0
+Gun|SwirlyGunBlue|Blue Swirly|Unique|h:9552060741|9552060741|0
+Gun|SwirlyGunBronze|Bronze Swirly|Unique|h:9552063524|9552063524|0
+Gun|SwirlyGunChroma|Swirly Gun|Godly|a:8311453396|8311393414|1
+Gun|SwirlyGunGold|Gold Swirly|Unique|h:9552065167|9552065167|0
+Gun|SwirlyGunSilver|Silver Swirly|Unique|h:9552064240|9552064240|0
+Gun|ToxicG|Toxic|Rare|h:2513742519|2513742519|0
+Gun|Toy_G_2023|Toy|Common|t:13944153112|13944152795|0
+Gun|Traveler_G_2023|Traveler|Legendary|h:15091344462|15091344462|0
+Gun|TravelerGun|Traveler\'s Gun|Godly|h:15091442039|15091442039|0
+Gun|TravelerGunChroma|Traveler\'s Gun|Godly|t:15097920149|15097897227|1
+Gun|Treat|Treat|Godly|a:131626924640663|131626924640663|0
+Gun|TreatChroma|Treat|Godly|t:98449489175264|131626924640663|1
+Gun|Treats_G_2025|Treats|Uncommon|a:76537883908961|76537883908961|0
+Gun|Tree_G_2022|Tree|Rare|h:11834441321|11834441321|0
+Gun|TreeGun|Tree|Legendary|h:332497688|332497688|0
+Gun|TreeGun2023|Evergun|Godly|t:15694357721|15682703596|0
+Gun|TreeGun2023Chroma|Evergun|Godly|t:15694208971|15682703596|1
+Gun|UFOs_G_2025|UFOs|Common|a:84030107970606|84030107970606|0
+Gun|Universe|Universe|Legendary|h:238546660|238546660|0
+Gun|Vampire_G_2022|Vampire|Legendary|h:11255503583|11255503583|0
+Gun|VampireG2018|Vampire|Rare|h:2513742751|2513742751|0
+Gun|VampireGun|Vampire\'s Gun|Godly|a:0|90274872705656|0
+Gun|VampireGunChroma|Vampire\'s Gun|Godly|a:0|90274872705656|1
+Gun|Vines_G_2023|Vines|Common|h:15091402817|15091402817|0
+Gun|Viper|Viper|Legendary|h:160299600|196752926|0
+Gun|Watcher_G_2021|Watcher|Rare|h:7800256309|7800256309|0
+Gun|WaterBalloons_G_2024|Balloons|Common|a:0|18323751962|0
+Gun|Watergun|Watergun|Godly|a:0|18351388416|0
+Gun|WatergunChroma|Watergun|Godly|t:18351465514|18351401528|1
+Gun|Wavy_G_2024|Wavy|Common|a:0|16960077712|0
+Gun|WebbedG|Webbed|Common|h:4210936652|4210936652|0
+Gun|Webs_G_2022|Webs|Common|h:11284147880|11284147880|0
+Gun|Wolf_G_2026|Wolf|Common|a:137524176709656|137524176709656|0
+Gun|Wooden|Wooden|Uncommon|h:238546356|238546356|0
+Gun|Wraith_G_2022|Wraith|Rare|h:11255504462|11255504462|0
+Gun|WraithGun|Soul|Godly|a:0|75233248021696|0
+Gun|Wrapped_G_2018|Wrapped|Common|h:2669787533|2669787533|0
+Gun|Wrapped_G_2024|Wrapped|Uncommon|a:109929760056853|109929760056853|0
+Gun|WrappedGun|Wrapped|Uncommon|h:332497103|332497103|0
+Gun|Xeno_G_2025|Xeno|Rare|a:139755862211442|139755862211442|0
+Gun|XenoGun|Xenoshot|Godly|a:96859273002742|79722325448464|0
+Gun|XmasStickers_G_2021|Stickers|Common|h:8304770115|8304770115|0
+Gun|ZombieG2018|Zombie|Uncommon|h:2513743298|2513743298|0
+Gun|ZombifiedG|Zombified|Uncommon|h:4210944924|4210944924|0
 ]==]
 
 local Skins = {}
@@ -3062,27 +3801,40 @@ local function asset_key(meshid)
 	return id or meshid
 end
 
--- Returns the swappable mesh object of a part: the MeshPart itself, or its
--- SpecialMesh/FileMesh child (named "Mesh" first, then any descendant).
-local function get_mesh_of(part)
-	if not part or not part.Parent then return nil end
-	if part:IsA("MeshPart") then
-		return part
+local function mesh_like(inst)
+	if not inst or not inst.IsA then return false end
+	local ok, res = pcall(function()
+		return inst:IsA("MeshPart") or inst:IsA("SpecialMesh") or inst:IsA("FileMesh")
+	end)
+	return ok and res == true
+end
+
+-- Collect EVERY swappable mesh inside a root (the root itself + descendants).
+-- MM2 tools are not uniform: a handle can carry a SpecialMesh/FileMesh named
+-- "Mesh", be a MeshPart itself, and/or own a "VH" (visual handle) part that is
+-- the actually visible one (ThrowingKnifeVisuals hides Handle and shows VH).
+-- ToolHandleVisuals clones the whole Handle subtree, so VH is carried too.
+local function collect_meshes(root, out, seen)
+	if not root then return end
+	if mesh_like(root) and not seen[root] then
+		seen[root] = true
+		out[#out + 1] = root
 	end
-	local m = part:FindFirstChild("Mesh")
-	if m and (m:IsA("SpecialMesh") or m:IsA("FileMesh")) then
-		return m
-	end
-	m = part:FindFirstChildWhichIsA("SpecialMesh")
-	if m then return m end
-	m = part:FindFirstChildWhichIsA("FileMesh")
-	if m then return m end
-	for _, d in ipairs(part:GetDescendants()) do
-		if d:IsA("SpecialMesh") or d:IsA("FileMesh") then
-			return d
+	local ok, desc = pcall(function() return root:GetDescendants() end)
+	if not ok or not desc then return end
+	for i = 1, #desc do
+		local d = desc[i]
+		if mesh_like(d) and not seen[d] then
+			seen[d] = true
+			out[#out + 1] = d
 		end
 	end
-	return nil
+end
+
+local function get_mesh_of(part)
+	local list, seen = {}, {}
+	collect_meshes(part, list, seen)
+	return list[1], list
 end
 
 local function tool_kind(tool)
@@ -3098,16 +3850,17 @@ local function tool_kind(tool)
 	local n = string.lower(tool.Name)
 	if string.find(n, "knife", 1, true) then return "Knife" end
 	if string.find(n, "gun", 1, true) then return "Gun" end
-	-- last resort: the handle mesh id belongs to a known skin
-	local m = get_mesh_of(tool:FindFirstChild("Handle"))
-	if m then
-		local k = Skins.id_kind[asset_key(m.MeshId)]
+	-- last resort: one of the tool's mesh ids belongs to a known skin
+	local _, list = get_mesh_of(tool)
+	for i = 1, #list do
+		local k = Skins.id_kind[asset_key(list[i].MeshId)]
 		if k then return k end
 	end
 	return nil
 end
+State.tool_kind = tool_kind
 
-local function set_skin_mesh(mesh, asset_id, kind)
+local function set_skin_mesh(mesh, asset_id, kind, seed_mesh_id, seed_tex_id)
 	if not mesh or not mesh.Parent then return false end
 	local is_meshpart = mesh:IsA("MeshPart")
 	local backup = State.skin_backup[mesh]
@@ -3124,6 +3877,12 @@ local function set_skin_mesh(mesh, asset_id, kind)
 				end
 			end
 		end)
+		-- a clone spawned from an already-swapped handle starts with the
+		-- target asset; the caller passes the real original asset for restore
+		if seed_mesh_id and seed_mesh_id ~= "" then
+			backup.mesh_id = seed_mesh_id
+			backup.tex_id = seed_tex_id or ""
+		end
 		State.skin_backup[mesh] = backup
 		if backup.mesh_id then
 			local ok = string.match(backup.mesh_id, "(%d+)")
@@ -3169,18 +3928,32 @@ local function restore_mesh(mesh)
 	State.skin_backup[mesh] = nil
 end
 
+--============================================================ clones
+local function is_clone_part(inst)
+	if not inst or not inst:IsA("BasePart") then return false end
+	local list, seen = {}, {}
+	collect_meshes(inst, list, seen)
+	return #list > 0
+end
+
+-- Top-level workspace visuals that mirror a weapon: ToolHandleVisuals clones
+-- (named "Handle" with a VisualConstraint, created for GlowTool weapons) and
+-- thrown-knife visuals (named "KnifeVisual").
 local function clone_part_candidates()
 	local out = {}
 	for _, inst in ipairs(Workspace:GetChildren()) do
-		if inst:IsA("BasePart") and inst.Name == "Handle" and (inst:IsA("MeshPart") or inst:FindFirstChild("Mesh") or inst:FindFirstChildWhichIsA("SpecialMesh")) then
-			out[#out + 1] = inst
+		if inst:IsA("BasePart") and is_clone_part(inst) then
+			local n = inst.Name
+			if n == "Handle" or n == "KnifeVisual" or inst:FindFirstChild("VisualConstraint") ~= nil then
+				out[#out + 1] = inst
+			end
 		end
 	end
 	return out
 end
 
-local function nearest_clone(candidates, origin)
-	local best, best_d = nil, 15
+local function nearest_clone(candidates, origin, maxd)
+	local best, best_d = nil, maxd or 15
 	for i = 1, #candidates do
 		local c = candidates[i]
 		local d = (c.Position - origin).Magnitude
@@ -3191,65 +3964,141 @@ local function nearest_clone(candidates, origin)
 	return best
 end
 
+-- A ToolHandleVisuals clone carries RigidConstraint "VisualConstraint" whose
+-- Attachment0 lives on the source tool's Handle: that gives the exact tool.
+local function linked_tool_of_clone(clone)
+	local ok, vc = pcall(function() return clone:FindFirstChild("VisualConstraint") end)
+	if not ok or not vc then return nil end
+	local att
+	pcall(function() att = vc.Attachment0 end)
+	local handle = att and att.Parent
+	local par = handle and handle.Parent
+	if par and par:IsA("Tool") then return par end
+	return nil
+end
+
+local function clone_kind(clone)
+	local tool = linked_tool_of_clone(clone)
+	if tool then
+		local k = tool_kind(tool)
+		if k then return k end
+	end
+	local list, seen = {}, {}
+	collect_meshes(clone, list, seen)
+	for i = 1, #list do
+		local k = Skins.id_kind[asset_key(list[i].MeshId)]
+		if k then return k end
+	end
+	return nil
+end
+
+-- For a clone whose source tool was already swapped, recover the original
+-- asset id from the source tool's mesh backup (or its current MeshId).
+local function original_of_source(clone_part)
+	local tool = linked_tool_of_clone(clone_part)
+	if not tool then return nil end
+	local list, seen = {}, {}
+	collect_meshes(tool, list, seen)
+	for i = 1, #list do
+		local b = State.skin_backup[list[i]]
+		if b and b.mesh_id then return b.mesh_id, b.tex_id end
+	end
+	for i = 1, #list do
+		if list[i].MeshId and list[i].MeshId ~= "" then return list[i].MeshId, "" end
+	end
+	return nil
+end
+
+local function add_clone_meshes(clone, out, seen, hints)
+	local before = #out
+	collect_meshes(clone, out, seen)
+	if hints then
+		for i = before + 1, #out do
+			hints[out[i]] = clone
+		end
+	end
+end
+
+local function add_knife_visuals(out, seen)
+	local ok, desc = pcall(function() return Workspace:GetDescendants() end)
+	if not ok or not desc then return end
+	for i = 1, #desc do
+		local d = desc[i]
+		if d:IsA("BasePart") and d.Name == "KnifeVisual" then
+			collect_meshes(d, out, seen)
+		end
+	end
+end
+
+--============================================================ targets
 local function local_skin_targets(kind, equipped_kind)
-	local out = {}
+	local out, seen = {}, {}
+	local hints = {}
 	local lpchar = LocalPlayer.Character
 	local containers = {}
 	if lpchar then containers[#containers + 1] = lpchar end
 	local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
 	if bp then containers[#containers + 1] = bp end
+	-- equipped tool + everything in the backpack (all tools of this kind)
 	for ci = 1, #containers do
 		for _, tool in ipairs(containers[ci]:GetChildren()) do
-			if tool:IsA("Tool") then
-				local k = tool_kind(tool)
-				if k == kind then
-					local m = get_mesh_of(tool:FindFirstChild("Handle"))
-					if m then
-						out[#out + 1] = m
-					end
-				end
+			if tool:IsA("Tool") and tool_kind(tool) == kind then
+				collect_meshes(tool, out, seen)
 			end
 		end
 	end
-	if lpchar and equipped_kind == kind then
-		local ref = lpchar:FindFirstChild("HumanoidRootPart") or lpchar:FindFirstChild("Head")
-		local rp = ref and ref.Position
-		if rp then
-			local cands = clone_part_candidates()
-			local near = nearest_clone(cands, rp)
-			if near then
-				local m = get_mesh_of(near)
-				if m then
-					out[#out + 1] = m
-				end
-			end
-		end
-	end
+	-- GlowTool clones parked in PlayerScripts.ToolHandleVisuals
 	local ps = LocalPlayer:FindFirstChild("PlayerScripts")
 	local thv = ps and ps:FindFirstChild("ToolHandleVisuals")
 	if thv then
 		for _, inst in ipairs(thv:GetChildren()) do
-			if inst:IsA("BasePart") then
-				local m = get_mesh_of(inst)
-				if m then
-					local k = Skins.id_kind[asset_key(m.MeshId)]
-					if k == kind then
-						out[#out + 1] = m
-					end
+			if is_clone_part(inst) then
+				local k = clone_kind(inst)
+				if k == nil and equipped_kind == kind then k = kind end
+				if k == kind then
+					add_clone_meshes(inst, out, seen, hints)
 				end
 			end
 		end
 	end
-	return out
+	-- GlowTool clones moved to workspace while the tool is equipped. They are
+	-- glued to the equipped tool's Handle, so match by Handle position.
+	if lpchar and equipped_kind == kind then
+		local handle = nil
+		for _, tool in ipairs(lpchar:GetChildren()) do
+			if tool:IsA("Tool") and tool_kind(tool) == kind then
+				handle = tool:FindFirstChild("Handle") or tool:FindFirstChildWhichIsA("BasePart")
+				if handle then break end
+			end
+		end
+		local ref = handle or lpchar:FindFirstChild("HumanoidRootPart") or lpchar:FindFirstChild("Head")
+		local rp = ref and ref.Position
+		if rp then
+			local cands = clone_part_candidates()
+			local near = nearest_clone(cands, rp, handle and 8 or 4)
+			if near then
+				local k = clone_kind(near)
+				if k == nil or k == kind then
+					add_clone_meshes(near, out, seen, hints)
+				end
+			end
+		end
+	end
+	if kind == "Knife" then
+		add_knife_visuals(out, seen)
+	end
+	return out, hints
 end
 
 local function other_skin_targets(kind)
-	local out = {}
+	local out, seen = {}, {}
+	local hints = {}
 	local cands = clone_part_candidates()
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer then
 			local char = plr.Character
 			local equipped_kind = nil
+			local equipped_ref = nil
 			local containers = {}
 			if char then containers[#containers + 1] = char end
 			local bp = plr:FindFirstChildOfClass("Backpack")
@@ -3259,33 +4108,53 @@ local function other_skin_targets(kind)
 					if tool:IsA("Tool") then
 						local k = tool_kind(tool)
 						if k == kind then
-							local m = get_mesh_of(tool:FindFirstChild("Handle"))
-							if m then
-								out[#out + 1] = m
-							end
+							collect_meshes(tool, out, seen)
 						end
 						if containers[ci] == char and k then
 							equipped_kind = k
+							equipped_ref = tool:FindFirstChild("Handle") or tool:FindFirstChildWhichIsA("BasePart")
 						end
 					end
 				end
 			end
 			if char and equipped_kind == kind then
-				local ref = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+				local ref = equipped_ref or char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
 				local rp = ref and ref.Position
 				if rp then
-					local near = nearest_clone(cands, rp)
-					if near then
-						local m = get_mesh_of(near)
-						if m then
-							out[#out + 1] = m
+					local near = nearest_clone(cands, rp, 8)
+					if near and near.Name ~= "KnifeVisual" then
+						local k = clone_kind(near)
+						if k == nil or k == kind then
+							add_clone_meshes(near, out, seen, hints)
 						end
 					end
 				end
 			end
 		end
 	end
-	return out
+	if kind == "Knife" then
+		add_knife_visuals(out, seen)
+	end
+	return out, hints
+end
+
+local function apply_target(m, asset_id, asset, kind, hint)
+	if not m or not m.Parent then return false end
+	if m.MeshId ~= asset then
+		set_skin_mesh(m, asset_id, kind)
+		return true
+	elseif hint and not State.skin_backup[m] then
+		-- clone of a handle that was already swapped: remember the original
+		local om, ot = original_of_source(hint)
+		if om and om ~= asset then
+			State.skin_backup[m] = {
+				mesh_id = om,
+				tex_id = ot or "",
+				mesh_type = m:IsA("SpecialMesh") and Enum.MeshType.FileMesh or nil,
+			}
+		end
+	end
+	return false
 end
 
 local function enforce_skins()
@@ -3308,43 +4177,58 @@ local function enforce_skins()
 		end
 	end
 
-	local targets = local_skin_targets(kind, equipped_kind)
+	local changed = 0
+	local targets, hints = local_skin_targets(kind, equipped_kind)
 	for i = 1, #targets do
 		local m = targets[i]
-		if m.MeshId ~= asset then
-			set_skin_mesh(m, asset_id, kind)
+		local hint = hints[m]
+		-- clones of an already-swapped handle arrive with the target asset and
+		-- no backup; the hint recovers the real original for RESTORE
+		if apply_target(m, asset_id, asset, kind, hint) then
+			changed = changed + 1
 		end
 	end
-
 	if cfg.skin.others then
-		local others = other_skin_targets(kind)
+		local others, ohints = other_skin_targets(kind)
 		for i = 1, #others do
 			local m = others[i]
-			if m.MeshId ~= asset then
-				set_skin_mesh(m, asset_id, kind)
+			if apply_target(m, asset_id, asset, kind, ohints[m]) then
+				changed = changed + 1
 			end
 		end
 	end
+	State.skins_patched = changed
 end
 State.enforce_skins = enforce_skins
+
+local function reset_to_default(mesh, default_asset_id)
+	local is_meshpart = mesh:IsA("MeshPart")
+	pcall(function()
+		if is_meshpart then
+			mesh.MeshId = "rbxassetid://" .. default_asset_id
+			mesh.TextureID = ""
+		else
+			mesh.MeshId = "rbxassetid://" .. default_asset_id
+			mesh.TextureId = ""
+		end
+	end)
+end
 
 function Skins.restore_all()
 	for mesh, _ in pairs(State.skin_backup) do
 		pcall(restore_mesh, mesh)
 	end
-	-- clones created after the swap carry no backup: reset them to the default asset
+	-- clones created after the swap carry no backup: reset the ones still
+	-- showing our target asset to the default asset of that weapon kind
 	local last = Skins.last_applied
 	if last then
 		local applied = "rbxassetid://" .. last.asset_id
-		local default_asset = last.kind == "Knife" and "rbxassetid://196750384" or "rbxassetid://196751820"
+		local default_asset = last.kind == "Knife" and "196750384" or "196751820"
 		local targets = local_skin_targets(last.kind, last.kind)
 		for i = 1, #targets do
 			local m = targets[i]
 			if m.Parent and not State.skin_backup[m] and m.MeshId == applied then
-				pcall(function()
-					m.MeshId = default_asset
-					m.TextureId = ""
-				end)
+				reset_to_default(m, default_asset)
 			end
 		end
 		Skins.last_applied = nil
@@ -3432,6 +4316,7 @@ do
 	toggle_row(p, "Skeleton", "R15 + R6 rigs", function() return cfg.esp.skeleton end, function(v) cfg.esp.skeleton = v end)
 	toggle_row(p, "Distance + HP", nil, function() return cfg.esp.distance end, function(v) cfg.esp.distance = v end)
 	toggle_row(p, "Tracer Lines", "Line from screen bottom to each target", function() return cfg.esp.tracers end, function(v) cfg.esp.tracers = v end)
+	toggle_row(p, "Head Circle", "Ring around every target's head", function() return cfg.esp.head_circle end, function(v) cfg.esp.head_circle = v end)
 	note_row(p, "Roles come from CurrentRoundClient.PlayerData. Colors: red = murderer, blue = sheriff, green = innocent.")
 end
 
@@ -3450,6 +4335,9 @@ do
 		return string.format("%d%%", math.floor(v * 100 + 0.5))
 	end)
 	section(p, "Local")
+	toggle_row(p, "Self Chams", "Highlight on your whole character", function() return cfg.chams.self_chams end, function(v) cfg.chams.self_chams = v end)
+	color_row(p, "Self Fill Color", function() return cfg.chams.self_fill end, function(c) cfg.chams.self_fill = c end)
+	color_row(p, "Self Outline Color", function() return cfg.chams.self_outline end, function(c) cfg.chams.self_outline = c end)
 	toggle_row(p, "My Hands", "Chams on your own arms", function() return cfg.chams.hands end, function(v) cfg.chams.hands = v end)
 	color_row(p, "Hands Color", function() return cfg.chams.hands_color end, function(c) cfg.chams.hands_color = c end)
 	toggle_row(p, "My Weapon", "Chams on the equipped knife / gun", function() return cfg.chams.weapon end, function(v) cfg.chams.weapon = v end)
@@ -3487,6 +4375,22 @@ do
 	toggle_row(p, "Knife Throws", "Also redirects GetTargetPosition", function() return cfg.silent.knife end, function(v) cfg.silent.knife = v end)
 	toggle_row(p, "Show FOV Circle", nil, function() return cfg.silent.show_fov end, function(v) cfg.silent.show_fov = v end)
 	note_row(p, "Silent aim replaces GetMouseTargetCFrame / GetTargetPosition on the required WeaponService module table. Your camera stays where you look; the gun or knife target goes to the enemy. Regular aimbot uses camera lock and redirects shots through the camera-center ray while locked.")
+
+	section(p, "Triggerbot // Auto Swing")
+	local TRIG_MODES = { { l = "ALWAYS", v = "Always" }, { l = "HOLD RMB", v = "Hold RMB" }, { l = "HOLD E", v = "Hold E" } }
+	toggle_row(p, "Triggerbot", "Auto-activates your weapon when a target enters the trigger FOV", function() return cfg.trigger.enabled end, function(v) cfg.trigger.enabled = v end)
+	select_row(p, "Trigger Mode", TRIG_MODES, function() return cfg.trigger.mode end, function(v) cfg.trigger.mode = v end)
+	slider_row(p, "Trigger FOV", 10, 400, 5, function() return cfg.trigger.fov end, function(v) cfg.trigger.fov = v end, function(v)
+		return string.format("%d px", v)
+	end)
+	select_row(p, "Trigger Part", PARTS, function() return cfg.trigger.part end, function(v) cfg.trigger.part = v end)
+	slider_row(p, "Trigger Delay", 0.02, 0.5, 0.02, function() return cfg.trigger.delay end, function(v) cfg.trigger.delay = v end, function(v)
+		return string.format("%d ms", math.floor(v * 1000 + 0.5))
+	end)
+	toggle_row(p, "Trigger Wall Check", "Only trigger on visible targets", function() return cfg.trigger.wall_check end, function(v) cfg.trigger.wall_check = v end)
+	toggle_row(p, "Trigger Team Check", nil, function() return cfg.trigger.team_check end, function(v) cfg.trigger.team_check = v end)
+	toggle_row(p, "Auto Equip Weapon", "Equip a backpack weapon before triggering", function() return cfg.trigger.auto_equip end, function(v) cfg.trigger.auto_equip = v end)
+	note_row(p, "Triggerbot finds the closest valid target inside the trigger FOV, arms a short aim window, then calls Tool:Activate(). While the window is open the WeaponService hooks resolve shots and knife swings straight onto the target.")
 end
 
 --============================================================ VISUALS page
@@ -3552,6 +4456,61 @@ do
 	toggle_row(p, "Bullet Tracers", "Lines for every gunshot on the server", function() return cfg.visuals.tracers end, function(v) cfg.visuals.tracers = v end)
 	color_row(p, "Tracer Color", function() return cfg.visuals.tracer_color end, function(c) cfg.visuals.tracer_color = c end)
 	note_row(p, "Tracers read WeaponService.GunFired (tool, origin, hit, color) and draw a screen-space line that fades in 0.3s.")
+
+	section(p, "HUD")
+	toggle_row(p, "Crosshair", "Static center crosshair with a dot", function() return cfg.visuals.crosshair end, function(v) cfg.visuals.crosshair = v end)
+	color_row(p, "Crosshair Color", function() return cfg.visuals.crosshair_color end, function(c) cfg.visuals.crosshair_color = c end)
+	toggle_row(p, "FPS + Module HUD", "Top-left watermark with FPS and active modules", function() return cfg.hud.enabled end, function(v) cfg.hud.enabled = v end)
+	note_row(p, "Colliders are scanned around YOUR character (HumanoidRootPart), not the camera, so wires appear on walls and props right next to you. SelectionBoxes include invisible parts and never touch the real geometry.")
+end
+
+--============================================================ MOTION page
+do
+	local p = add_page("motion")
+	section(p, "Spinner // Spinbot + Knife Orbit")
+	toggle_row(p, "Spinner (Spinbot)", "Spins your character on the Y axis every frame", function() return cfg.spin.enabled end, function(v) cfg.spin.enabled = v end)
+	slider_row(p, "Spin Speed", 60, 1440, 30, function() return cfg.spin.speed end, function(v) cfg.spin.speed = v end, function(v)
+		return string.format("%d deg/s", v)
+	end)
+	toggle_row(p, "Knife Orbit", "Spawns orbiting knife copies from the selected skin", function() return cfg.spin.orbit end, function(v)
+		cfg.spin.orbit = v
+		if not v then Game.clear_orbit() end
+	end)
+	slider_row(p, "Orbit Blades", 1, 8, 1, function() return cfg.spin.orbit_count end, function(v) cfg.spin.orbit_count = v end, function(v)
+		return tostring(v)
+	end)
+	slider_row(p, "Orbit Radius", 2, 12, 0.5, function() return cfg.spin.orbit_radius end, function(v) cfg.spin.orbit_radius = v end, function(v)
+		return string.format("%.1f studs", v)
+	end)
+	slider_row(p, "Orbit Height", -2, 6, 0.5, function() return cfg.spin.orbit_height end, function(v) cfg.spin.orbit_height = v end, function(v)
+		return string.format("%.1f studs", v)
+	end)
+	slider_row(p, "Orbit Speed", 30, 720, 30, function() return cfg.spin.orbit_speed end, function(v) cfg.spin.orbit_speed = v end, function(v)
+		return string.format("%d deg/s", v)
+	end)
+
+	section(p, "Anti-Fling")
+	toggle_row(p, "Anti-Fling", "Cancels launch velocity, spin and position jumps on your character", function() return cfg.antifling.enabled end, function(v) cfg.antifling.enabled = v end)
+	slider_row(p, "Speed Threshold", 100, 2000, 50, function() return cfg.antifling.threshold end, function(v) cfg.antifling.threshold = v end, function(v)
+		return string.format("%d studs/s", v)
+	end)
+	toggle_row(p, "Anchor On Launch", "Temporarily anchors your root for 0.2s when a fling is detected", function() return cfg.antifling.anchor end, function(v) cfg.antifling.anchor = v end)
+
+	section(p, "Fling")
+	local FLING_MODES = {
+		{ l = "BUTTON", v = "Button" }, { l = "KEY F", v = "Key F" },
+		{ l = "TOUCH", v = "Touch" }, { l = "BOTH", v = "Both" },
+	}
+	toggle_row(p, "Fling", "Launches the nearest enemy (or anyone who touches you)", function() return cfg.fling.enabled end, function(v) cfg.fling.enabled = v end)
+	select_row(p, "Fling Mode", FLING_MODES, function() return cfg.fling.mode end, function(v) cfg.fling.mode = v end)
+	slider_row(p, "Fling Power", 5000, 100000, 5000, function() return cfg.fling.power end, function(v) cfg.fling.power = v end, function(v)
+		return tostring(v)
+	end)
+	slider_row(p, "Fling Radius", 5, 80, 1, function() return cfg.fling.radius end, function(v) cfg.fling.radius = v end, function(v)
+		return string.format("%d studs", v)
+	end)
+	toggle_row(p, "Fling Team Check", "Never fling players on your team", function() return cfg.fling.team_check end, function(v) cfg.fling.team_check = v end)
+	note_row(p, "Fling: BUTTON = floating FLING button on screen, KEY F = hold F, TOUCH = fling players whose character touches yours, BOTH = all three. Client-side velocities work best on enemies near you. Anti-Fling watches your own character and zeroes any velocity above the threshold.")
 end
 
 --============================================================ SKINS page
@@ -3702,23 +4661,29 @@ do
 		skin_state.cards = {}
 		local items = current_list()
 		local total = #items
-		local pages = math.max(1, math.ceil(total / 24))
+		local page_w = p.AbsoluteSize.X
+		local inner_w = page_w > 40 and (page_w - 22) or 280
+		-- Wide horizontal panel: use more columns instead of giant cards.
+		-- Mock/portrait width (278) gives 3 columns like before; a ~700px
+		-- landscape page gives 6 columns x 4 rows = the same 24 cards/page.
+		local cols = clamp(math.floor((inner_w + 6) / 106), 3, 8)
+		local rows_per_page = math.ceil(24 / cols)
+		local page_size = cols * rows_per_page
+		local pages = math.max(1, math.ceil(total / page_size))
 		if skin_state.page > pages then skin_state.page = pages end
 		if skin_state.page < 1 then skin_state.page = 1 end
 		page_lbl.Text = string.format("%d / %d  (%d)", skin_state.page, pages, total)
-		local page_w = p.AbsoluteSize.X
-		local inner_w = page_w > 40 and (page_w - 22) or 280
-		local cw = math.floor((inner_w - 12) / 3)
+		local cw = math.floor((inner_w - 6 * (cols - 1)) / cols)
 		if cw < 60 then cw = 60 end
 		local s = cw - 8
 		local ch = cw + 20
-		local start_i = (skin_state.page - 1) * 24 + 1
-		local end_i = math.min(start_i + 23, total)
+		local start_i = (skin_state.page - 1) * page_size + 1
+		local end_i = math.min(start_i + page_size - 1, total)
 		local n = 0
 		for i = start_i, end_i do
 			local it = items[i]
-			local col = n % 3
-			local row = math.floor(n / 3)
+			local col = n % cols
+			local row = math.floor(n / cols)
 			n = n + 1
 			local card = mk("TextButton", {
 				Size = UDim2.fromOffset(cw, ch), Position = UDim2.fromOffset(col * (cw + 6), row * (ch + 6)),
@@ -3749,7 +4714,7 @@ do
 			end)
 			skin_state.cards[#skin_state.cards + 1] = card
 		end
-		local rows = math.max(1, math.ceil(math.max(n, 1) / 3))
+		local rows = math.max(1, math.ceil(math.max(n, 1) / cols))
 		grid.Size = UDim2.new(1, 0, 0, rows * (ch + 6))
 	end
 
@@ -3811,8 +4776,12 @@ local function reset_settings()
 		end
 	end
 	Skins.restore_all()
+	Game.release_dynamics()
+	Game.clear_orbit()
 	State.apply_lighting()
 	State.update_colliders()
+	State.update_crosshair()
+	State.update_hud()
 	for i = 1, #State.refreshers do
 		pcall(State.refreshers[i])
 	end
@@ -3827,18 +4796,27 @@ end
 local function restore_visuals()
 	cfg.esp.enabled = false
 	cfg.chams.enemies = false
+	cfg.chams.self_chams = false
 	cfg.chams.hands = false
 	cfg.chams.weapon = false
 	cfg.aim.enabled = false
 	cfg.silent.enabled = false
+	cfg.trigger.enabled = false
+	cfg.spin.enabled = false
+	cfg.spin.orbit = false
 	cfg.visuals.fullbright = false
 	cfg.visuals.fog = false
 	cfg.visuals.colliders = false
 	cfg.visuals.tracers = false
+	cfg.visuals.crosshair = false
 	cfg.skin.enabled = false
 	Skins.restore_all()
+	Game.release_dynamics()
+	Game.clear_orbit()
 	State.apply_lighting()
 	State.update_colliders()
+	State.update_crosshair()
+	State.update_hud()
 	State.clear_highlights()
 	State.clear_esp()
 	for i = 1, #State.refreshers do
@@ -3855,7 +4833,7 @@ do
 	local p = add_page("misc")
 	section(p, "Status")
 	local st_card = mk("Frame", {
-		Size = UDim2.new(1, 0, 0, 76), BackgroundColor3 = Theme.card, BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 96), BackgroundColor3 = Theme.card, BorderSizePixel = 0,
 	}, p)
 	corner(st_card, 6)
 	local st_hook = mk("TextLabel", {
@@ -3878,6 +4856,11 @@ do
 		Text = "SKIN  ...", Font = F_MONO, TextSize = 10, TextColor3 = Theme.text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, st_card)
+	local st_events = mk("TextLabel", {
+		Position = UDim2.fromOffset(10, 74), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+		Text = "EVENTS ...", Font = F_MONO, TextSize = 10, TextColor3 = Theme.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, st_card)
 	task.spawn(function()
 		while not State.unloaded do
 			st_hook.Text = "HOOK  " .. (State.hook_ok and "OK" or "FAILED")
@@ -3888,6 +4871,8 @@ do
 			st_skins.TextColor3 = Theme.text
 			st_skin.Text = "SKIN  " .. (cfg.skin.enabled and (cfg.skin.type .. ":" .. cfg.skin.key) or "off")
 			st_skin.TextColor3 = cfg.skin.enabled and Theme.good or Theme.dim
+			st_events.Text = string.format("EVENTS triggers %d // flings %d // anti-fling %d // fps %d", State.triggers or 0, State.flings or 0, State.af_count or 0, math.floor((State.fps or 60) + 0.5))
+			st_events.TextColor3 = Theme.dim
 			task.wait(1)
 		end
 	end)
@@ -3906,7 +4891,8 @@ do
 	section(p, "Info")
 	note_row(p, "MOBILE: drag the red umbrella button anywhere; tap it to open. Drag the header to move the window. Sliders follow your finger. Tap a color swatch for RGB + presets. PC: RightShift toggles the menu.")
 	note_row(p, "SILENT AIM: hooks GetMouseTargetCFrame and GetTargetPosition on the shared WeaponService module. Knife throws are redirected too while Knife Throws is on.")
-	note_row(p, "SKINS: swaps the handle mesh (SpecialMesh / FileMesh / MeshPart) on local tools + ToolHandleVisuals clones, weapon kind is detected by tag, name or mesh id from the full skin DB. Server Equip fires Remotes.Inventory.Equip(key, 'Weapons') for items you actually own.")
+	note_row(p, "SKINS: swaps every mesh of the tool (Handle + VH visual handle + MeshPart / SpecialMesh / FileMesh), all GlowTool clones (PlayerScripts.ToolHandleVisuals and the copy that follows the equipped Handle) and thrown KnifeVisual copies. Weapon kind is detected by tag, name or mesh id from the full 1024 item DB. Server Equip fires Remotes.Inventory.Equip(key, 'Weapons') for items you actually own.")
+	note_row(p, "EXTRAS: floating FLING button (MOTION tab), HUD watermark with FPS + active modules, crosshair, knife orbit that mirrors your selected skin, and a skin catalog regenerated from the live Item database (1024 items, 67 weapons the old list missed).")
 end
 
 --============================================================ render loop
@@ -3929,6 +4915,15 @@ end
 
 local function on_render_esp(dt)
 	if State.unloaded then return end
+	dt = clamp(dt or 0, 0, 0.25)
+	State.clock = State.clock + dt
+	State.fps_frames = State.fps_frames + 1
+	State.fps_time = State.fps_time + dt
+	if State.fps_time >= 0.5 then
+		State.fps = State.fps_frames / State.fps_time
+		State.fps_frames = 0
+		State.fps_time = 0
+	end
 	local cam = Workspace.CurrentCamera
 	if cam and cam ~= Camera then
 		Camera = cam
@@ -3937,6 +4932,22 @@ local function on_render_esp(dt)
 	State.animate_brand(dt)
 	pcall(State.update_esp)
 	State.update_tracers(dt)
+	-- gameplay modules
+	pcall(Game.trigger_step, dt)
+	pcall(Game.anti_fling_step, dt)
+	if cfg.fling.enabled and (cfg.fling.mode == "Key F" or cfg.fling.mode == "Both") then
+		if UserInputService:IsKeyDown(Enum.KeyCode.F) then
+			pcall(Game.fling_nearest)
+		end
+	end
+	pcall(Game.orbit_step, dt)
+	pcall(Game.spin_step, dt)
+	State.timers.hud = State.timers.hud + dt
+	if State.timers.hud >= 0.25 then
+		State.timers.hud = 0
+		pcall(State.update_hud)
+		pcall(State.update_crosshair)
+	end
 	State.timers.chams = State.timers.chams + dt
 	if State.timers.chams >= 0.2 then
 		State.timers.chams = 0
@@ -3972,6 +4983,7 @@ unload_fn = function()
 	end
 	State.conns = {}
 	pcall(Game.restore_hooks)
+	pcall(Game.reset_runtime)
 	pcall(State.clear_highlights)
 	pcall(State.clear_colliders)
 	pcall(State.clear_esp)
