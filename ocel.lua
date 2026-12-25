@@ -1521,7 +1521,7 @@ local function refresh_highlights()
 		local ref_pos = ref and ref.Position
 		if ref_pos then
 			for _, inst in ipairs(Workspace:GetChildren()) do
-				if inst:IsA("BasePart") and inst.Name == "Handle" and (inst:FindFirstChild("Mesh") or inst:FindFirstChildWhichIsA("SpecialMesh")) then
+				if inst:IsA("BasePart") and inst.Name == "Handle" and (inst:IsA("MeshPart") or inst:FindFirstChild("Mesh") or inst:FindFirstChildWhichIsA("SpecialMesh")) then
 					if (inst.Position - ref_pos).Magnitude < 14 then
 						handles[#handles + 1] = inst
 					end
@@ -1626,7 +1626,15 @@ end
 State.apply_lighting = apply_lighting
 
 --============================================================ colliders
+-- Wireframe rendering: SelectionBox draws true 3D edge outlines around each
+-- collision part (LineThickness is in studs, default 0.15).
 local collider_pool = {}
+
+local function safe_prop(inst, prop, val)
+	pcall(function()
+		inst[prop] = val
+	end)
+end
 
 local function update_colliders()
 	if not cfg.visuals.colliders then
@@ -1635,7 +1643,7 @@ local function update_colliders()
 			if ad.Adornee ~= nil then
 				ad.Adornee = nil
 			end
-			ad.Transparency = 1
+			ad.Visible = false
 		end
 		return
 	end
@@ -1658,7 +1666,8 @@ local function update_colliders()
 	local list = {}
 	for i = 1, #parts do
 		local part = parts[i]
-		if part:IsA("BasePart") and part.CanCollide and part.Transparency < 0.98 and part.Size.Magnitude > 0.4 then
+		-- no transparency filter: invisible walls are exactly what we want to see
+		if part:IsA("BasePart") and part.CanCollide and part.Size.Magnitude > 0.2 then
 			local d = (part.Position - cam_pos).Magnitude
 			if d <= range then
 				list[#list + 1] = { part = part, d = d }
@@ -1672,26 +1681,21 @@ local function update_colliders()
 	for i = 1, maxn do
 		local ad = collider_pool[i]
 		if not ad then
-			ad = Instance.new("BoxHandleAdornment")
+			ad = Instance.new("SelectionBox")
 			ad.Name = "_UC_Collider"
-			ad.Color3 = cfg.visuals.collider_color
-			ad.Transparency = 0.55
-			ad.AlwaysOnTop = cfg.visuals.colliders_top
-			ad.ZIndex = 2
 			ad.Parent = Workspace
+			safe_prop(ad, "LineThickness", 0.15)
 			collider_pool[i] = ad
 		end
-		local part = list[i].part
-		ad.Adornee = part
-		ad.Size = part.Size + Vector3.new(0.05, 0.05, 0.05)
-		ad.Color3 = cfg.visuals.collider_color
-		ad.Transparency = 0.55
-		ad.AlwaysOnTop = cfg.visuals.colliders_top
+		ad.Adornee = list[i].part
+		ad.Visible = true
+		safe_prop(ad, "Color3", cfg.visuals.collider_color)
+		safe_prop(ad, "AlwaysOnTop", cfg.visuals.colliders_top)
 	end
 	for i = maxn + 1, #collider_pool do
 		local ad = collider_pool[i]
 		ad.Adornee = nil
-		ad.Transparency = 1
+		ad.Visible = false
 	end
 end
 
@@ -1857,6 +1861,37 @@ local function collect_bones(char)
 	return segs
 end
 
+-- World-space AABB of a character built from its actual body parts, so the
+-- ESP box always spans head-top .. feet-bottom instead of a fixed stub size.
+local ESP_CORNERS = {
+	{ 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 },
+	{ 0, 0, 1 }, { 1, 0, 1 }, { 0, 1, 1 }, { 1, 1, 1 },
+}
+
+local function char_aabb(char)
+	local minX, minY, minZ = math.huge, math.huge, math.huge
+	local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+	local n = 0
+	for _, p in ipairs(char:GetChildren()) do
+		if p:IsA("BasePart") then
+			n = n + 1
+			local pos, sz = p.Position, p.Size
+			local hx, hy, hz = sz.X * 0.5, sz.Y * 0.5, sz.Z * 0.5
+			if pos.X - hx < minX then minX = pos.X - hx end
+			if pos.X + hx > maxX then maxX = pos.X + hx end
+			if pos.Y - hy < minY then minY = pos.Y - hy end
+			if pos.Y + hy > maxY then maxY = pos.Y + hy end
+			if pos.Z - hz < minZ then minZ = pos.Z - hz end
+			if pos.Z + hz > maxZ then maxZ = pos.Z + hz end
+		end
+	end
+	if n == 0 or minX > maxX or minY > maxY then
+		return nil
+	end
+	local pad = 0.15
+	return Vector3.new(minX - pad, minY - pad, minZ - pad), Vector3.new(maxX + pad, maxY + pad, maxZ + pad)
+end
+
 local function update_esp_for(plr, o)
 	local char = plr.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1882,15 +1917,16 @@ local function update_esp_for(plr, o)
 		hide_esp_obj(o)
 		return
 	end
-	local center = hrp.Position + Vector3.new(0, 0.45, 0)
-	local right = cam.CFrame.RightVector
-	local up = cam.CFrame.UpVector
-	local halfW, halfH = 1.65, 3.05
+	local lo, hi = char_aabb(char)
+	if not lo then
+		hide_esp_obj(o)
+		return
+	end
+	local spanX, spanY, spanZ = hi.X - lo.X, hi.Y - lo.Y, hi.Z - lo.Z
 	local minX, maxX, minY, maxY = math.huge, -math.huge, math.huge, -math.huge
-	local corners = { { 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 } }
-	for i = 1, 4 do
-		local cn = corners[i]
-		local wp = center + right * (cn[1] * halfW) + up * (cn[2] * halfH)
+	for i = 1, 8 do
+		local cn = ESP_CORNERS[i]
+		local wp = lo + Vector3.new(spanX * cn[1], spanY * cn[2], spanZ * cn[3])
 		local sp, _ = cam:WorldToViewportPoint(wp)
 		if sp.Z <= 0 then
 			hide_esp_obj(o)
@@ -2997,10 +3033,17 @@ local function parse_skins()
 	end
 	Skins.db = db
 	Skins.by_key = {}
+	-- reverse map: mesh asset id -> weapon kind, built from the full skin DB.
+	-- Used to identify tools / ToolHandleVisuals clones even when the player
+	-- has a non-default skin equipped.
+	Skins.id_kind = {}
 	for _, kind in ipairs({ "Knife", "Gun" }) do
 		for i = 1, #db[kind] do
 			local it = db[kind][i]
 			Skins.by_key[kind .. ":" .. it.key] = it
+			if it.id ~= nil and it.id ~= "" then
+				Skins.id_kind[it.id] = kind
+			end
 		end
 	end
 	Skins.count = #db.Knife + #db.Gun
@@ -3013,15 +3056,33 @@ function Skins.find(kind, key)
 	return Skins.by_key[kind .. ":" .. key]
 end
 
-Skins.mesh_kind = {
-	["196750384"] = "Knife",
-	["196751820"] = "Gun",
-}
-
 local function asset_key(meshid)
 	if not meshid then return "" end
 	local id = string.match(meshid, "(%d+)")
 	return id or meshid
+end
+
+-- Returns the swappable mesh object of a part: the MeshPart itself, or its
+-- SpecialMesh/FileMesh child (named "Mesh" first, then any descendant).
+local function get_mesh_of(part)
+	if not part or not part.Parent then return nil end
+	if part:IsA("MeshPart") then
+		return part
+	end
+	local m = part:FindFirstChild("Mesh")
+	if m and (m:IsA("SpecialMesh") or m:IsA("FileMesh")) then
+		return m
+	end
+	m = part:FindFirstChildWhichIsA("SpecialMesh")
+	if m then return m end
+	m = part:FindFirstChildWhichIsA("FileMesh")
+	if m then return m end
+	for _, d in ipairs(part:GetDescendants()) do
+		if d:IsA("SpecialMesh") or d:IsA("FileMesh") then
+			return d
+		end
+	end
+	return nil
 end
 
 local function tool_kind(tool)
@@ -3035,51 +3096,56 @@ local function tool_kind(tool)
 	if okk and is_knife then return "Knife" end
 	if okg and is_gun then return "Gun" end
 	local n = string.lower(tool.Name)
-	if n == "knife" then return "Knife" end
-	if n == "gun" then return "Gun" end
-	return nil
-end
-
-local function get_mesh_of(part)
-	if not part or not part.Parent then return nil end
-	local m = part:FindFirstChild("Mesh")
-	if m and (m:IsA("SpecialMesh") or m:IsA("FileMesh")) then
-		return m
+	if string.find(n, "knife", 1, true) then return "Knife" end
+	if string.find(n, "gun", 1, true) then return "Gun" end
+	-- last resort: the handle mesh id belongs to a known skin
+	local m = get_mesh_of(tool:FindFirstChild("Handle"))
+	if m then
+		local k = Skins.id_kind[asset_key(m.MeshId)]
+		if k then return k end
 	end
-	m = part:FindFirstChildWhichIsA("SpecialMesh")
-	if m then return m end
-	return part:FindFirstChildWhichIsA("FileMesh")
+	return nil
 end
 
 local function set_skin_mesh(mesh, asset_id, kind)
 	if not mesh or not mesh.Parent then return false end
+	local is_meshpart = mesh:IsA("MeshPart")
 	local backup = State.skin_backup[mesh]
 	if not backup then
 		backup = {}
 		pcall(function()
 			backup.mesh_id = mesh.MeshId
-			backup.tex_id = mesh.TextureId
-			if mesh:IsA("SpecialMesh") then
-				backup.mesh_type = mesh.MeshType
+			if is_meshpart then
+				backup.tex_id = mesh.TextureID or ""
+			else
+				backup.tex_id = mesh.TextureId or ""
+				if mesh:IsA("SpecialMesh") then
+					backup.mesh_type = mesh.MeshType
+				end
 			end
 		end)
 		State.skin_backup[mesh] = backup
 		if backup.mesh_id then
 			local ok = string.match(backup.mesh_id, "(%d+)")
-			if ok and kind and not Skins.mesh_kind[ok] then
-				Skins.mesh_kind[ok] = kind
+			if ok and kind and not Skins.id_kind[ok] then
+				Skins.id_kind[ok] = kind
 			end
 		end
 	end
 	if kind then
-		Skins.mesh_kind[asset_id] = kind
+		Skins.id_kind[asset_id] = kind
 	end
 	local ok = pcall(function()
-		if mesh:IsA("SpecialMesh") and mesh.MeshType ~= Enum.MeshType.FileMesh then
-			mesh.MeshType = Enum.MeshType.FileMesh
+		if is_meshpart then
+			mesh.MeshId = "rbxassetid://" .. asset_id
+			mesh.TextureID = ""
+		else
+			if mesh:IsA("SpecialMesh") and mesh.MeshType ~= Enum.MeshType.FileMesh then
+				mesh.MeshType = Enum.MeshType.FileMesh
+			end
+			mesh.MeshId = "rbxassetid://" .. asset_id
+			mesh.TextureId = ""
 		end
-		mesh.MeshId = "rbxassetid://" .. asset_id
-		mesh.TextureId = ""
 	end)
 	return ok
 end
@@ -3087,12 +3153,18 @@ end
 local function restore_mesh(mesh)
 	local b = State.skin_backup[mesh]
 	if not b then return end
+	local is_meshpart = mesh:IsA("MeshPart")
 	pcall(function()
-		if mesh:IsA("SpecialMesh") and b.mesh_type then
-			mesh.MeshType = b.mesh_type
+		if is_meshpart then
+			mesh.MeshId = b.mesh_id or ""
+			mesh.TextureID = b.tex_id or ""
+		else
+			if b.mesh_type then
+				mesh.MeshType = b.mesh_type
+			end
+			mesh.MeshId = b.mesh_id or ""
+			mesh.TextureId = b.tex_id or ""
 		end
-		mesh.MeshId = b.mesh_id or ""
-		mesh.TextureId = b.tex_id or ""
 	end)
 	State.skin_backup[mesh] = nil
 end
@@ -3100,7 +3172,7 @@ end
 local function clone_part_candidates()
 	local out = {}
 	for _, inst in ipairs(Workspace:GetChildren()) do
-		if inst:IsA("BasePart") and inst.Name == "Handle" and (inst:FindFirstChild("Mesh") or inst:FindFirstChildWhichIsA("SpecialMesh")) then
+		if inst:IsA("BasePart") and inst.Name == "Handle" and (inst:IsA("MeshPart") or inst:FindFirstChild("Mesh") or inst:FindFirstChildWhichIsA("SpecialMesh")) then
 			out[#out + 1] = inst
 		end
 	end
@@ -3159,8 +3231,11 @@ local function local_skin_targets(kind, equipped_kind)
 		for _, inst in ipairs(thv:GetChildren()) do
 			if inst:IsA("BasePart") then
 				local m = get_mesh_of(inst)
-				if m and Skins.mesh_kind[asset_key(m.MeshId)] == kind then
-					out[#out + 1] = m
+				if m then
+					local k = Skins.id_kind[asset_key(m.MeshId)]
+					if k == kind then
+						out[#out + 1] = m
+					end
 				end
 			end
 		end
@@ -3448,7 +3523,7 @@ do
 	end)
 
 	section(p, "Colliders")
-	toggle_row(p, "Show Colliders", "Boxes around nearby CanCollide parts", function() return cfg.visuals.colliders end, function(v)
+	toggle_row(p, "Show Colliders", "Wireframe outlines of nearby collision parts, invisible walls included", function() return cfg.visuals.colliders end, function(v)
 		cfg.visuals.colliders = v
 		State.update_colliders()
 	end)
@@ -3831,7 +3906,7 @@ do
 	section(p, "Info")
 	note_row(p, "MOBILE: drag the red umbrella button anywhere; tap it to open. Drag the header to move the window. Sliders follow your finger. Tap a color swatch for RGB + presets. PC: RightShift toggles the menu.")
 	note_row(p, "SILENT AIM: hooks GetMouseTargetCFrame and GetTargetPosition on the shared WeaponService module. Knife throws are redirected too while Knife Throws is on.")
-	note_row(p, "SKINS: swaps Handle.Mesh.MeshId on local tools + ToolHandleVisuals clones. Server Equip fires Remotes.Inventory.Equip(key, 'Weapons') for items you actually own.")
+	note_row(p, "SKINS: swaps the handle mesh (SpecialMesh / FileMesh / MeshPart) on local tools + ToolHandleVisuals clones, weapon kind is detected by tag, name or mesh id from the full skin DB. Server Equip fires Remotes.Inventory.Equip(key, 'Weapons') for items you actually own.")
 end
 
 --============================================================ render loop
@@ -3876,7 +3951,7 @@ local function on_render_esp(dt)
 		pcall(State.update_colliders)
 	end
 	State.timers.skins = State.timers.skins + dt
-	if State.timers.skins >= 0.35 then
+	if State.timers.skins >= 0.2 then
 		State.timers.skins = 0
 		pcall(State.enforce_skins)
 	end
